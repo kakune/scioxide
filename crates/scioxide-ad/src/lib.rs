@@ -46,7 +46,8 @@
 //!   [`jvp`] and [`jet`] (forward mode). They use default options and allocate
 //!   their results.
 //! - Reusable reverse mode: [`Tape::gradient_into`], [`Tape::linearize`] and the
-//!   products of a [`Linearization`] (`vjp_into`, `jvp_into`, `jacobian_into`,
+//!   products of a [`Linearization`] (`vjp_into`, `vjp_block_into`,
+//!   `vjp_block_with` with an [`AdjointWorkspace`], `jvp_into`, `jacobian_into`,
 //!   structural patterns, sparse Jacobians, a [`JacobianOperator`]);
 //!   `Tape<Dual<S>>` adds [`Tape::hvp_into`], sparse Hessians and a
 //!   [`HessianOperator`].
@@ -169,7 +170,7 @@
 //! # Tapes
 //!
 //! A [`Tape`] holds vectors of `u64` statement words, full and scalar partials,
-//! one adjoint per word and a call table. Unary and binary statements use one
+//! adjoints grouped by word and a call table. Unary and binary statements use one
 //! word. For `combine` and extrema only active arguments count toward the arity.
 //! Three or more require one word each plus two headers. `dot`, lane `gather`
 //! and calls also use extended statements.
@@ -191,10 +192,18 @@
 //! and transforms and the products of
 //! a [`Linearization`] call it on entry and before every sweep.
 //!
+//! [`Linearization::vjp_block_into`] propagates several cotangents in one
+//! reverse sweep, reading each ordinary partial once and preserving the order
+//! of additions within each product. [`Linearization::jacobian_into`] seeds
+//! output rows in blocks in reverse mode. Calls skip rows with entirely zero
+//! output adjoints, including all lanes and derivative components. Each active
+//! block shares a transposed solve or checkpoint replay. For concurrent products
+//! use [`Linearization::vjp_block_with`] with a workspace per worker.
+//!
 //! A recording that does not fit is still counted; the transform grows the tape to
 //! the counted size and runs the function again, so a function runs at most twice
-//! per transform call and must be deterministic. Warm transforms on a tape that has
-//! recorded the same function allocate nothing, except in structured operations
+//! per transform call and must be deterministic. Once the tape has room for the
+//! recording and requested products, transforms allocate nothing except in structured operations
 //! that allocate scratch ([`solve_into`], the factorizations, implicit solutions and
 //! checkpointed loops). Outputs are unchanged when a transform fails.
 //! `Tape::default()` is `Tape::new(TapeOptions::new())`: the default policies and
@@ -327,9 +336,9 @@ pub use probability::{bivariate_normal_cdf, normal_copula_cdf, normal_interval};
 pub use real::{BaseReal, Mask, Real};
 pub use reduce::{RealSum, max_of, min_of};
 pub use reverse::{
-    ExternalRule, HessianOperator, JacobianOperator, Linearization, Tape, TapeOptions, TapeReport,
-    TapeRequirements, TapeValue, Var, grad, hessian, hvp, jacobian, sparse_hessian,
-    sparse_jacobian, value_and_grad, vjp,
+    AdjointWorkspace, ExternalRule, HessianOperator, JacobianOperator, Linearization, Tape,
+    TapeOptions, TapeReport, TapeRequirements, TapeValue, Var, grad, hessian, hvp, jacobian,
+    sparse_hessian, sparse_jacobian, value_and_grad, vjp,
 };
 pub use second_order::SecondOrder;
 pub use structured::{

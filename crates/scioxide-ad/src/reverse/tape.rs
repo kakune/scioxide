@@ -6,6 +6,7 @@ use scioxide_core::{
     Capacity, DomainReason, ExecutionContext, InvalidInputReason, NonFiniteOrigin, SciOxideError,
 };
 
+use super::block::{AdjointWorkspace, Budget};
 use super::call::Call;
 use super::linearization::Linearization;
 use super::recorder::{Counts, MIXED, Recorder, Recording, WORD_LIMIT};
@@ -64,11 +65,13 @@ impl TapeOptions {
     /// Limits the bytes the tape reserves, [`Tape::reserved_bytes`]; `None` removes
     /// the limit.
     ///
-    /// Every growth (columns, variables, seeds and staging buffers) is admitted only
-    /// if the bytes after it stay within the limit, otherwise the transform fails
-    /// with `ResourceLimit` and the tape keeps its storage. The one exception is an
-    /// output vector that the function grows by pushing more outputs than the tape
-    /// reserved.
+    /// Growth of columns, variables, seeds, block adjoints, replay and staging
+    /// buffers is admitted only within the limit. The tape can release
+    /// cached product buffers and narrow block sweeps to one row. If the
+    /// required storage still exceeds the limit, the transform returns
+    /// `ResourceLimit` and retains the recording columns. A function that
+    /// pushes more outputs than reserved can grow its output vector beyond
+    /// the limit.
     #[must_use]
     pub const fn with_byte_limit(mut self, limit: Option<usize>) -> Self {
         self.byte_limit = limit;
@@ -163,8 +166,9 @@ impl TapeRequirements {
     pub const fn calls(&self) -> usize {
         self.calls
     }
-    /// Returns the values of call scratch: the largest evaluation of an external
-    /// rule, solve or loop call, taken twice more for its sweeps.
+    /// Returns the largest number of input plus output values of a call.
+    /// A single-row sweep uses twice this many additional scratch values.
+    /// Block products grow their own scratch as described by [`AdjointWorkspace`].
     #[must_use]
     pub const fn scratch(&self) -> usize {
         self.scratch
@@ -218,8 +222,9 @@ impl TapeReport {
 /// stored, but its statements are still counted; the transform then grows the
 /// vectors to the counted requirement and runs the function again, so a function
 /// runs at most twice per transform call and must be deterministic. Recording
-/// itself never allocates: warm transforms on a tape that has recorded the same
-/// function allocate nothing. The tape is `Send + Sync`; give each thread its own.
+/// reuses the columns once they are large enough. The tape is `Send + Sync`.
+/// Record different points on separate tapes or share a recording with
+/// [`Linearization::vjp_block_with`].
 ///
 /// `V` is a [`TapeValue`]: scalars for `Tape<f64>`, lane packs for
 /// `Tape<Lanes<f64, 8>>`, and seeded duals for second-order products on
@@ -255,12 +260,9 @@ impl TapeReport {
 pub struct Tape<V: TapeValue> {
     pub(crate) options: TapeOptions,
     pub(super) recording: Recording<V>,
-    pub(crate) work: Vec<V>,
-    pub(crate) call_work: Vec<V>,
-    pub(crate) clean: bool,
+    pub(super) adjoints: AdjointWorkspace<V>,
     pub(crate) inputs: Variables<V>,
     pub(crate) outputs: Variables<V>,
-    pub(crate) stage: Vec<V>,
     pub(crate) seeds: Vec<V>,
     /// Values held by the seed and staging buffers while a transform has taken them
     /// out of the tape, counted by `reserved_bytes` and the byte limit meanwhile.
@@ -300,7 +302,12 @@ enum Attempt {
     Grow(Counts, usize),
 }
 
-fn grow<T: Clone>(
+/// Project the allocation after the exact reservation made by `grow`.
+pub(super) fn bytes_for<T>(buffer: &Vec<T>, len: usize) -> Option<usize> {
+    buffer.capacity().max(len).checked_mul(size_of::<T>())
+}
+
+pub(super) fn grow<T: Clone>(
     vector: &mut Vec<T>,
     len: usize,
     fill: T,
@@ -322,12 +329,9 @@ impl<V: TapeValue> Tape<V> {
         Self {
             options,
             recording: Recording::default(),
-            work: Vec::new(),
-            call_work: Vec::new(),
-            clean: true,
+            adjoints: AdjointWorkspace::new(),
             inputs: Variables::default(),
             outputs: Variables::default(),
-            stage: Vec::new(),
             seeds: Vec::new(),
             held: [0; 2],
             faults: 0,
@@ -371,19 +375,20 @@ impl<V: TapeValue> Tape<V> {
     /// Returns the bytes the tape has reserved.
     #[must_use]
     pub fn reserved_bytes(&self) -> usize {
+        self.recording_bytes() + self.adjoints.reserved_bytes()
+    }
+
+    /// All tape storage outside the adjoint workspace, including lent buffers.
+    pub(super) fn recording_bytes(&self) -> usize {
         let recording = &self.recording;
         let value = size_of::<V>();
         recording.words.capacity() * size_of::<u64>()
-            + (recording.full.capacity()
-                + recording.scratch.capacity()
-                + self.work.capacity()
-                + self.call_work.capacity()
-                + recording.values.capacity()
-                + self.stage.capacity()
-                + self.seeds.capacity()
-                + self.held[0]
-                + self.held[1])
-                * value
+            + recording.full.capacity() * value
+            + recording.scratch.capacity() * value
+            + recording.values.capacity() * value
+            + self.seeds.capacity() * value
+            + self.held[0] * value
+            + self.held[1] * value
             + recording.scalars.capacity() * size_of::<V::Scalar>()
             + recording.calls.capacity() * size_of::<Option<Call<V>>>()
             + (self.inputs.capacity() + self.outputs.capacity()) * size_of::<Var<'static, V>>()
@@ -392,36 +397,38 @@ impl<V: TapeValue> Tape<V> {
 
     /// Bytes the tape holds after growing to `counts` and `variables`: growth is
     /// exact, so every vector keeps the larger of its capacity and its target.
-    fn bytes_after(&self, counts: Counts, variables: usize) -> Option<usize> {
-        let at = |capacity: usize, len: usize| capacity.max(len);
+    fn bytes_after(
+        &self,
+        counts: Counts,
+        variables: usize,
+        workspace: &AdjointWorkspace<V>,
+    ) -> Option<usize> {
         let recording = &self.recording;
-        let values = at(recording.full.capacity(), counts.full)
-            .checked_add(at(recording.scratch.capacity(), counts.scratch))?
-            .checked_add(at(self.work.capacity(), counts.words))?
-            .checked_add(at(
-                self.call_work.capacity(),
-                counts.scratch.checked_mul(2)?,
-            ))?
-            .checked_add(at(recording.values.capacity(), variables))?
-            .checked_add(self.stage.capacity())?
-            .checked_add(self.seeds.capacity())?
-            .checked_add(self.held[0])?
-            .checked_add(self.held[1])?;
-        let vars = at(self.inputs.capacity(), variables)
-            .checked_add(at(self.outputs.capacity(), variables))?;
-        at(recording.words.capacity(), counts.words)
-            .checked_mul(size_of::<u64>())?
-            .checked_add(values.checked_mul(size_of::<V>())?)?
-            .checked_add(
-                at(recording.scalars.capacity(), counts.scalars)
-                    .checked_mul(size_of::<V::Scalar>())?,
-            )?
-            .checked_add(
-                at(recording.calls.capacity(), counts.calls)
-                    .checked_mul(size_of::<Option<Call<V>>>())?,
-            )?
-            .checked_add(vars.checked_mul(size_of::<Var<'static, V>>())?)?
-            .checked_add(at(recording.slots.capacity(), variables).checked_mul(size_of::<u32>())?)
+        let words = recording.words.len().max(counts.words);
+        let scratch = recording.scratch.len().max(counts.scratch);
+        let vars = self
+            .inputs
+            .capacity()
+            .max(variables)
+            .checked_add(self.outputs.capacity().max(variables))?;
+        [
+            bytes_for(&recording.words, words),
+            bytes_for(&recording.full, counts.full),
+            bytes_for(&recording.scalars, counts.scalars),
+            bytes_for(&recording.calls, counts.calls),
+            bytes_for(&recording.scratch, scratch),
+            bytes_for(&recording.slots, variables),
+            bytes_for(&recording.values, variables),
+            vars.checked_mul(size_of::<Var<'static, V>>()),
+            bytes_for(&self.seeds, 0),
+            self.held[0].checked_mul(size_of::<V>()),
+            self.held[1].checked_mul(size_of::<V>()),
+            workspace.buffer_bytes(words, scratch.checked_mul(2)?, 0),
+        ]
+        .into_iter()
+        .try_fold(workspace.replay.reserved_bytes(), |total, bytes| {
+            total.checked_add(bytes?)
+        })
     }
 
     /// Reserves `variables` input and output variables within the byte limit.
@@ -442,23 +449,13 @@ impl<V: TapeValue> Tape<V> {
     ) -> Result<(), SciOxideError> {
         let slot = taken as usize;
         if buffer.len() < len {
-            if let Some(limit) = self.options.byte_limit {
-                // `held` already counts the buffer at its current capacity.
-                let others = self.reserved_bytes() - self.held[slot] * size_of::<V>();
-                let bytes = len
-                    .max(buffer.capacity())
-                    .checked_mul(size_of::<V>())
-                    .and_then(|taken| taken.checked_add(others))
-                    .ok_or_else(|| {
-                        SciOxideError::size_overflow(scioxide_core::quantity!("tape_bytes"))
-                    })?;
-                if bytes > limit {
-                    return Err(SciOxideError::resource_limit(
-                        scioxide_core::quantity!("tape_bytes"),
-                        bytes,
-                        limit,
-                    ));
-                }
+            if self.options.byte_limit.is_some() {
+                // The current capacity is already included in `held`.
+                let extra = len.saturating_sub(buffer.capacity());
+                self.make_room(|tape| {
+                    tape.reserved_bytes()
+                        .checked_add(extra.checked_mul(size_of::<V>())?)
+                })?;
             }
             grow(buffer, len, V::zero(), quantity)?;
         }
@@ -471,7 +468,7 @@ impl<V: TapeValue> Tape<V> {
     pub(crate) fn take_buffer(&mut self, taken: Taken) -> Vec<V> {
         let buffer = core::mem::take(match taken {
             Taken::Seeds => &mut self.seeds,
-            Taken::Stage => &mut self.stage,
+            Taken::Stage => &mut self.adjoints.stage,
         });
         self.held[taken as usize] = buffer.capacity();
         buffer
@@ -482,11 +479,11 @@ impl<V: TapeValue> Tape<V> {
         self.held[taken as usize] = 0;
         *(match taken {
             Taken::Seeds => &mut self.seeds,
-            Taken::Stage => &mut self.stage,
+            Taken::Stage => &mut self.adjoints.stage,
         }) = buffer;
     }
 
-    fn admit(&self, counts: Counts, variables: usize) -> Result<(), SciOxideError> {
+    fn check_words(&self, counts: Counts) -> Result<(), SciOxideError> {
         if counts.words > self.options.word_limit {
             return Err(SciOxideError::resource_limit(
                 scioxide_core::quantity!("tape_words"),
@@ -494,19 +491,24 @@ impl<V: TapeValue> Tape<V> {
                 self.options.word_limit,
             ));
         }
-        let bytes = self
-            .bytes_after(counts, variables)
-            .ok_or_else(|| SciOxideError::size_overflow(scioxide_core::quantity!("tape_bytes")))?;
-        if let Some(limit) = self.options.byte_limit
-            && bytes > limit
-        {
-            return Err(SciOxideError::resource_limit(
-                scioxide_core::quantity!("tape_bytes"),
-                bytes,
-                limit,
-            ));
-        }
         Ok(())
+    }
+
+    fn check_bytes(&self, bytes: Option<usize>) -> Result<(), SciOxideError> {
+        let bytes = bytes
+            .ok_or_else(|| SciOxideError::size_overflow(scioxide_core::quantity!("tape_bytes")))?;
+        Budget::new(self.options.byte_limit)
+            .including(bytes)
+            .map(|_| ())
+    }
+
+    /// Discard optional buffers before refusing growth. A buffer lent to
+    /// a transform remains counted in `held` and cannot be released here.
+    fn make_room(&mut self, bytes: impl Fn(&Self) -> Option<usize>) -> Result<(), SciOxideError> {
+        self.check_bytes(bytes(self)).or_else(|_| {
+            self.adjoints.release(self.recording.retained());
+            self.check_bytes(bytes(self))
+        })
     }
 
     /// Grows every vector to the given lengths.
@@ -515,18 +517,19 @@ impl<V: TapeValue> Tape<V> {
         counts: Counts,
         variables: usize,
     ) -> Result<(), SciOxideError> {
-        self.admit(counts, variables)?;
+        self.check_words(counts)?;
+        self.make_room(|tape| tape.bytes_after(counts, variables, &tape.adjoints))?;
         let zero = V::zero();
         // `work` and `call_work` grow before the columns the recorder compares, so a
         // failure leaves a tape whose next recording overflows and grows again.
         grow(
-            &mut self.work,
+            &mut self.adjoints.work,
             counts.words,
             zero,
             scioxide_core::quantity!("tape_adjoints"),
         )?;
         grow(
-            &mut self.call_work,
+            &mut self.adjoints.call_work,
             2 * counts.scratch,
             zero,
             scioxide_core::quantity!("tape_call_work"),
@@ -600,21 +603,30 @@ impl<V: TapeValue> Tape<V> {
 
     /// Classifies the retained storage against `requirements`.
     ///
+    /// The byte check allows for releasing cached product buffers as
+    /// [`Self::try_reserve`] would, without changing any allocations.
+    ///
     /// # Errors
     ///
     /// - `ResourceLimit` if the requirement exceeds the byte limit or 2²⁸ words.
     /// - `SizeOverflow` if the byte count overflows `usize`.
     pub fn check(&self, requirements: &TapeRequirements) -> Result<Capacity, SciOxideError> {
         let counts = requirements.counts();
-        self.admit(counts, requirements.variables)?;
+        self.check_words(counts)?;
+        // Project the minimum reservation without dropping cached buffers.
+        self.check_bytes(self.bytes_after(
+            counts,
+            requirements.variables,
+            &AdjointWorkspace::new(),
+        ))?;
         let recording = &self.recording;
         let enough = recording.words.len() >= counts.words
-            && self.work.len() >= counts.words
+            && self.adjoints.work.len() >= counts.words
             && recording.full.len() >= counts.full
             && recording.scalars.len() >= counts.scalars
             && recording.calls.len() >= counts.calls
             && recording.scratch.len() >= counts.scratch
-            && self.call_work.len() >= 2 * counts.scratch
+            && self.adjoints.call_work.len() >= 2 * counts.scratch
             && self.inputs.capacity() >= requirements.variables
             && self.outputs.capacity() >= requirements.variables;
         Ok(if enough {
@@ -794,20 +806,11 @@ impl<V: TapeValue> Tape<V> {
         (Attempt::Done, outcome)
     }
 
-    /// Zeroes the work buffer if a tangent sweep or a failure left it dirty.
-    pub(crate) fn clean_work(&mut self) {
-        if !self.clean {
-            // The dirt may come from an earlier, longer recording.
-            self.work.fill(V::zero());
-            self.clean = true;
-        }
-    }
-
     /// Zeroes the input adjoints that a completed reverse sweep leaves; the sweep
     /// cleared every other entry.
     pub(crate) fn clear_inputs(&mut self, inputs: usize) {
-        self.work[..=inputs].fill(V::zero());
-        self.clean = true;
+        self.adjoints.work[..=inputs].fill(V::zero());
+        self.adjoints.dirty = 0;
     }
 
     /// Sweeps the whole recording in reverse after the caller seeded `work`.
@@ -815,15 +818,13 @@ impl<V: TapeValue> Tape<V> {
         &mut self,
         context: ExecutionContext<'_>,
     ) -> Result<(), SciOxideError> {
-        // Dirty until the caller clears the input adjoints, also if a rule panics.
-        self.clean = false;
         // The constant and the independent inputs have no arguments to update.
         sweep::reverse(
             &self.recording,
             self.recording.counts,
             self.recording.inputs + 1,
-            &mut self.work,
-            &mut self.call_work,
+            &mut self.adjoints.work,
+            &mut self.adjoints.call_work,
             context,
         )
     }
@@ -833,13 +834,14 @@ impl<V: TapeValue> Tape<V> {
         &mut self,
         context: ExecutionContext<'_>,
     ) -> Result<(), SciOxideError> {
-        self.clean = false;
+        // A previous, longer tangent sweep may still have a dirty tail.
+        self.adjoints.dirty = self.adjoints.dirty.max(self.recording.counts.words);
         sweep::tangent(
             &self.recording,
             self.recording.inputs + 1,
             self.recording.counts.words,
-            &mut self.work,
-            &mut self.call_work,
+            &mut self.adjoints.work,
+            &mut self.adjoints.call_work,
             context,
         )
     }
@@ -854,14 +856,14 @@ impl<V: TapeValue> Tape<V> {
         crate::support::check_len(cotangent.len(), self.recording.slots.len())?;
         crate::support::check_len(out.len(), self.recording.inputs)?;
         context.check()?;
-        self.clean_work();
+        self.adjoints.begin_reverse(self.recording.counts.words);
         for (&slot, &seed) in self.recording.slots.iter().zip(cotangent) {
-            if let Some(target) = self.work.get_mut(slot as usize) {
+            if let Some(target) = self.adjoints.work.get_mut(slot as usize) {
                 *target += seed;
             }
         }
         self.sweep_reverse(context)?;
-        let inputs = &self.work[1..=self.recording.inputs];
+        let inputs = &self.adjoints.work[1..=self.recording.inputs];
         let checked = self.check_results(inputs);
         if checked.is_ok() {
             out.copy_from_slice(inputs);
@@ -880,13 +882,12 @@ impl<V: TapeValue> Tape<V> {
         crate::support::check_len(direction.len(), self.recording.inputs)?;
         crate::support::check_len(out.len(), self.recording.slots.len())?;
         context.check()?;
-        self.clean = false;
-        if let Some(constant) = self.work.first_mut() {
+        if let Some(constant) = self.adjoints.work.first_mut() {
             *constant = V::zero();
         }
-        self.work[1..=self.recording.inputs].copy_from_slice(direction);
+        self.adjoints.work[1..=self.recording.inputs].copy_from_slice(direction);
         self.sweep_tangent(context)?;
-        let work = &self.work;
+        let work = &self.adjoints.work;
         let slots = &self.recording.slots;
         let value = |k: usize| work.get(slots[k] as usize).copied().unwrap_or_else(V::zero);
         if self.options.non_finite == NonFinitePolicy::Error

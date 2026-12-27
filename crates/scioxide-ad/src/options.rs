@@ -40,7 +40,7 @@ pub enum JacobianMode {
     Auto,
     /// One tangent sweep per input.
     Forward,
-    /// One reverse sweep per output.
+    /// One reverse sweep per block of output rows.
     Reverse,
 }
 

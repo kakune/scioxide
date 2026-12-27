@@ -21,9 +21,8 @@ fn non_finite(origin: NonFiniteOrigin) -> SciOxideError {
 /// `apply_into` is a tangent sweep and `apply_adjoint_into` a reverse sweep over
 /// the shared recording. The buffers come from the caller's workspace
 /// (`apply_workspace_len` covers one value per statement word and the scratch of
-/// call statements), so applications allocate nothing, except that
-/// `apply_adjoint_into` through the call statement of
-/// [`solve_into`](crate::solve_into) allocates the scratch of its transposed solve.
+/// call statements). The transposed solve of [`solve_into`](crate::solve_into)
+/// uses this same scratch. Applications allocate no additional operator storage.
 /// Inputs and results must be finite (`NonFinite` otherwise), as the core operator
 /// protocol requires.
 ///

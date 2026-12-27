@@ -5,9 +5,10 @@
 //! adjoint or tangent contributes zero. Both sweeps call `context.check()` every
 //! 1,024 words.
 
-use scioxide_core::{ExecutionContext, RealScalar, SciOxideError};
+use scioxide_core::{ExecutionContext, RealScalar, SciOxideError, SciOxideErrorView};
 
 use super::TapeValue;
+use super::call::{Call, Pullback};
 use super::recorder::{Columns, Counts};
 use super::word::{Kind, Word};
 use crate::Mask as _;
@@ -15,22 +16,19 @@ use crate::Mask as _;
 /// Words between cancellation checks.
 const CHECK_INTERVAL: usize = 1024;
 
-/// Polls inside extended statements, which can contain more than 1,024 words.
+/// Polls during long extended statements and checkpoint replay.
 #[inline]
-fn check_arguments(index: usize, context: ExecutionContext<'_>) -> Result<(), SciOxideError> {
+pub(super) fn check_interval(
+    index: usize,
+    context: ExecutionContext<'_>,
+) -> Result<(), SciOxideError> {
     if index.is_multiple_of(CHECK_INTERVAL) {
         context.check()?;
     }
     Ok(())
 }
 
-#[inline(always)]
-fn take<V: TapeValue>(work: &mut [V], slot: usize) -> V {
-    work.get_mut(slot)
-        .map_or_else(V::zero, |value| core::mem::replace(value, V::zero()))
-}
-
-/// A partial popped or read from the columns.
+/// A partial read in recording order for a tangent sweep.
 #[derive(Clone, Copy)]
 enum Partial<V: TapeValue> {
     Full(V),
@@ -59,36 +57,39 @@ struct Cursor {
 }
 
 impl Cursor {
-    /// Pops the partial of `kind` and returns `partial · adjoint`.
+    /// Pop once per argument. Dispatch on the partial kind outside the row loop.
     #[inline(always)]
-    fn pull<V: TapeValue, C: Columns<V>>(&mut self, columns: &C, kind: Kind, adjoint: V) -> V {
-        match kind {
+    fn pull<V: TapeValue, C: Columns<V>, const K: usize>(
+        &mut self,
+        columns: &C,
+        kind: Kind,
+        target: &mut [V; K],
+        adjoint: &[V; K],
+    ) {
+        let partial = match kind {
             Kind::Full => {
-                self.full = self.full.wrapping_sub(1);
-                columns.full(self.full).azmul(adjoint)
+                self.full -= 1;
+                columns.full(self.full)
             }
             Kind::Scalar => {
-                self.scalars = self.scalars.wrapping_sub(1);
-                V::constant(columns.scalar(self.scalars)).azmul(adjoint)
+                self.scalars -= 1;
+                V::constant(columns.scalar(self.scalars))
             }
-            Kind::One => adjoint,
-            Kind::MinusOne => -adjoint,
-        }
-    }
-
-    #[inline(always)]
-    fn pop<V: TapeValue, C: Columns<V>>(&mut self, columns: &C, kind: Kind) -> Partial<V> {
-        match kind {
-            Kind::Full => {
-                self.full = self.full.wrapping_sub(1);
-                Partial::Full(columns.full(self.full))
+            Kind::One => {
+                for (value, &seed) in target.iter_mut().zip(adjoint) {
+                    *value += seed;
+                }
+                return;
             }
-            Kind::Scalar => {
-                self.scalars = self.scalars.wrapping_sub(1);
-                Partial::Scalar(columns.scalar(self.scalars))
+            Kind::MinusOne => {
+                for (value, &seed) in target.iter_mut().zip(adjoint) {
+                    *value += -seed;
+                }
+                return;
             }
-            Kind::One => Partial::One,
-            Kind::MinusOne => Partial::MinusOne,
+        };
+        for (value, &seed) in target.iter_mut().zip(adjoint) {
+            *value += partial.azmul(seed);
         }
     }
 
@@ -111,20 +112,41 @@ impl Cursor {
     }
 }
 
-#[inline(always)]
-fn accumulate<V: TapeValue>(work: &mut [V], slot: usize, partial: Partial<V>, adjoint: V) {
-    add(work, slot, partial.apply(adjoint));
+fn short_scratch() -> SciOxideError {
+    SciOxideError::accounting_invariant("call scratch shorter than the recording needs", None)
 }
 
-#[inline(always)]
-fn add<V: TapeValue>(work: &mut [V], slot: usize, update: V) {
-    if let Some(target) = work.get_mut(slot) {
-        *target += update;
+/// Only internal storage failures can be retried. External rules may
+/// return the same error kinds and must propagate unchanged.
+pub(super) enum SweepError {
+    Storage(SciOxideError),
+    Stop(SciOxideError),
+}
+
+impl From<SciOxideError> for SweepError {
+    fn from(error: SciOxideError) -> Self {
+        Self::Stop(error)
     }
 }
 
-fn short_scratch() -> SciOxideError {
-    SciOxideError::accounting_invariant("call scratch shorter than the recording needs", None)
+impl SweepError {
+    pub(super) fn internal(error: SciOxideError) -> Self {
+        match error.view() {
+            SciOxideErrorView::ResourceLimit { resource, .. }
+                if resource == scioxide_core::quantity!("tape_bytes") =>
+            {
+                Self::Storage(error)
+            }
+            SciOxideErrorView::AllocationFailure { .. } => Self::Storage(error),
+            _ => Self::Stop(error),
+        }
+    }
+
+    pub(super) fn into_error(self) -> SciOxideError {
+        match self {
+            Self::Storage(error) | Self::Stop(error) => error,
+        }
+    }
 }
 
 /// Sweeps the statements of words `stop..end.words` in reverse, adding the
@@ -140,6 +162,29 @@ pub(crate) fn reverse<V: TapeValue, C: Columns<V>>(
     call_work: &mut [V],
     context: ExecutionContext<'_>,
 ) -> Result<(), SciOxideError> {
+    reverse_block(
+        columns,
+        end,
+        stop,
+        work.as_chunks_mut::<1>().0,
+        call_work,
+        Pullback::Single,
+        context,
+    )
+    .map_err(SweepError::into_error)
+}
+
+/// The current word follows all its arguments. Borrow it separately so that
+/// repeated argument slots can be updated in the same order as in a scalar VJP.
+pub(super) fn reverse_block<V: TapeValue, C: Columns<V>, const K: usize>(
+    columns: &C,
+    end: Counts,
+    stop: usize,
+    work: &mut [[V; K]],
+    call_work: &mut [V],
+    mut mode: Pullback<'_, V>,
+    context: ExecutionContext<'_>,
+) -> Result<(), SweepError> {
     context.check()?;
     let mut cursor = Cursor {
         full: end.full,
@@ -155,89 +200,114 @@ pub(crate) fn reverse<V: TapeValue, C: Columns<V>>(
             context.check()?;
         }
         let word = Word(columns.word(index));
-        match word.arity() {
-            0 => {}
-            1 => {
-                let adjoint = take(work, index);
-                let update = cursor.pull(columns, word.kind0(), adjoint);
-                add(work, word.slot0(), update);
-            }
+        let arity = word.arity();
+        if arity == 0 {
+            continue;
+        }
+        let (arguments, rest) = work.split_at_mut(index);
+        let adjoint = &mut rest[0];
+        match arity {
+            1 => cursor.pull(columns, word.kind0(), &mut arguments[word.slot0()], adjoint),
             2 => {
-                let adjoint = take(work, index);
-                let right = cursor.pull(columns, word.kind1(), adjoint);
-                let left = cursor.pull(columns, word.kind0(), adjoint);
-                add(work, word.slot1(), right);
-                add(work, word.slot0(), left);
+                cursor.pull(columns, word.kind1(), &mut arguments[word.slot1()], adjoint);
+                cursor.pull(columns, word.kind0(), &mut arguments[word.slot0()], adjoint);
             }
             _ => {
                 let count = word.count();
-                // The argument words count toward the cancellation interval.
                 since_check += count;
-                let first = index.saturating_sub(count);
+                let first = index - count;
+                index = first - 1;
                 if word.is_call() {
                     let saved = columns.with_call(word.call(), |call| {
-                        let Some(call) = call else {
-                            return Err(SciOxideError::accounting_invariant(
-                                "missing call entry",
-                                None,
-                            ));
-                        };
-                        let (inputs, outputs) = (call.inputs, call.outputs);
-                        let needed = 2 * (inputs + outputs);
-                        if call_work.len() < needed {
-                            return Err(short_scratch());
-                        }
-                        let (values, rest) = call_work.split_at_mut(inputs + outputs);
-                        let (output_adjoints, rest) = rest.split_at_mut(outputs);
-                        let input_adjoints = &mut rest[..inputs];
-                        for (k, value) in values.iter_mut().enumerate() {
-                            check_arguments(k, context)?;
-                            *value = columns.full(call.saved + k);
-                        }
-                        for (k, adjoint) in output_adjoints.iter_mut().enumerate() {
-                            check_arguments(k, context)?;
-                            *adjoint = take(work, index + 1 + k);
-                        }
-                        // A pullback is linear in the output adjoints: with all of them
-                        // exactly zero it contributes nothing, so it is not run.
-                        if output_adjoints
-                            .iter()
-                            .all(|&a| crate::support::is_zero(a).all())
-                        {
-                            return Ok(call.saved_len());
-                        }
-                        input_adjoints.fill(V::zero());
-                        let (input_values, output_values) = values.split_at(inputs);
-                        call.pullback(
-                            input_values,
-                            output_values,
-                            output_adjoints,
-                            input_adjoints,
-                        )?;
-                        for (k, &adjoint) in input_adjoints.iter().enumerate() {
-                            check_arguments(k, context)?;
-                            let argument = Word(columns.word(first + k));
-                            if let Some(target) = work.get_mut(argument.slot0()) {
-                                *target += adjoint;
-                            }
-                        }
-                        Ok(call.saved_len())
+                        reverse_call(
+                            columns, call, arguments, rest, call_work, &mut mode, context,
+                        )
                     })?;
-                    cursor.full = cursor.full.wrapping_sub(saved);
-                } else {
-                    let adjoint = take(work, index);
-                    for k in (0..count).rev() {
-                        check_arguments(k, context)?;
-                        let argument = Word(columns.word(first + k));
-                        let partial = cursor.pop(columns, argument.kind0());
-                        accumulate(work, argument.slot0(), partial, adjoint);
-                    }
+                    cursor.full -= saved;
+                    continue;
                 }
-                index = first.saturating_sub(1);
+                for k in (0..count).rev() {
+                    check_interval(k, context)?;
+                    let argument = Word(columns.word(first + k));
+                    cursor.pull(
+                        columns,
+                        argument.kind0(),
+                        &mut arguments[argument.slot0()],
+                        adjoint,
+                    );
+                }
             }
         }
+        *adjoint = [V::zero(); K];
     }
-    context.check()
+    context.check().map_err(Into::into)
+}
+
+/// Gather active rows, evaluate a structured rule once and scatter by input.
+#[inline(never)]
+fn reverse_call<V: TapeValue, C: Columns<V>, const K: usize>(
+    columns: &C,
+    call: Option<&Call<V>>,
+    arguments: &mut [[V; K]],
+    rest: &mut [[V; K]],
+    call_work: &mut [V],
+    mode: &mut Pullback<'_, V>,
+    context: ExecutionContext<'_>,
+) -> Result<usize, SweepError> {
+    let call =
+        call.ok_or_else(|| SciOxideError::accounting_invariant("missing call entry", None))?;
+    let (inputs, outputs) = (call.inputs, call.outputs);
+    let first = arguments.len() - inputs;
+    let size = call.saved_len();
+    if call_work.len() / (K + 1) < size {
+        return Err(short_scratch().into());
+    }
+    let (values, scratch) = call_work.split_at_mut(size);
+    let (seeds, gradients) = scratch.split_at_mut(K * outputs);
+    // Compact active rows in order. A zero primal alone does
+    // not imply that a dual or jet adjoint is zero.
+    let mut rows = [0; K];
+    let mut active = 0;
+    let bars = &mut rest[1..=outputs];
+    for row in 0..K {
+        let mut nonzero = false;
+        for (j, bar) in bars.iter_mut().enumerate() {
+            check_interval(j, context)?;
+            let value = core::mem::replace(&mut bar[row], V::zero());
+            seeds[active * outputs + j] = value;
+            nonzero = nonzero || !crate::support::is_zero(value).all();
+        }
+        if nonzero {
+            rows[active] = row;
+            active += 1;
+        }
+    }
+    if active == 0 {
+        return Ok(size);
+    }
+    for (k, value) in values.iter_mut().enumerate() {
+        check_interval(k, context)?;
+        *value = columns.full(call.saved + k);
+    }
+    let gradients = &mut gradients[..active * inputs];
+    gradients.fill(V::zero());
+    call.pullback(
+        values,
+        active,
+        &mut seeds[..active * outputs],
+        gradients,
+        mode,
+        context,
+    )?;
+    for j in 0..inputs {
+        check_interval(j, context)?;
+        let slot = Word(columns.word(first + j)).slot0();
+        let target = &mut arguments[slot];
+        for (k, &row) in rows[..active].iter().enumerate() {
+            target[row] += gradients[k * inputs + j];
+        }
+    }
+    Ok(size)
 }
 
 /// Propagates tangents after the constant and independent inputs, which
@@ -296,11 +366,11 @@ pub(crate) fn tangent<V: TapeValue, C: Columns<V>>(
                         let (input_tangents, rest) = rest.split_at_mut(inputs);
                         let output_tangents = &mut rest[..outputs];
                         for (k, value) in values.iter_mut().enumerate() {
-                            check_arguments(k, context)?;
+                            check_interval(k, context)?;
                             *value = columns.full(call.saved + k);
                         }
                         for (k, tangent) in input_tangents.iter_mut().enumerate() {
-                            check_arguments(k, context)?;
+                            check_interval(k, context)?;
                             *tangent = work[Word(columns.word(index + 1 + k)).slot0()];
                         }
                         let (input_values, output_values) = values.split_at(inputs);
@@ -311,7 +381,7 @@ pub(crate) fn tangent<V: TapeValue, C: Columns<V>>(
                             output_tangents,
                         )?;
                         for (k, &tangent) in output_tangents.iter().enumerate() {
-                            check_arguments(k, context)?;
+                            check_interval(k, context)?;
                             work[copy + 1 + k] = tangent;
                         }
                         Ok(call.saved_len())
@@ -320,7 +390,7 @@ pub(crate) fn tangent<V: TapeValue, C: Columns<V>>(
                 } else {
                     let mut sum = V::constant(<V::Scalar as RealScalar>::NEG_ZERO);
                     for k in 0..count {
-                        check_arguments(k, context)?;
+                        check_interval(k, context)?;
                         let argument = Word(columns.word(index + 1 + k));
                         let partial = cursor.next(columns, argument.kind0());
                         sum += partial.apply(work[argument.slot0()]);

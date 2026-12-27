@@ -120,17 +120,17 @@ impl<S: RealScalar> Tape<Dual<S>> {
             .first()
             .copied()
             .unwrap_or_else(|| Dual::new(S::ZERO, S::ZERO));
-        self.clean_work();
+        self.adjoints.begin_reverse(self.recording.counts.words);
         if let Some(&slot) = self.recording.slots.first()
-            && let Some(target) = self.work.get_mut(slot as usize)
+            && let Some(target) = self.adjoints.work.get_mut(slot as usize)
         {
             *target = Dual::new(S::ONE, S::ZERO);
         }
         self.sweep_reverse(context)?;
         let n = point.len();
-        let checked = self.check_results(&self.work[1..=n]);
+        let checked = self.check_results(&self.adjoints.work[1..=n]);
         if checked.is_ok() {
-            publish(value, &self.work[1..=n]);
+            publish(value, &self.adjoints.work[1..=n]);
         }
         self.clear_inputs(n);
         checked.map(|()| value)

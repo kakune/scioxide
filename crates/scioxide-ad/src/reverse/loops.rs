@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 
 use scioxide_core::{ExecutionContext, RealScalar, SciOxideError};
 
+use super::block::{Budget, Seeds};
 use super::call::{Call, Rule};
 use super::solve::common;
 use super::{Tape, TapeOptions, TapeValue, Var, word};
@@ -24,17 +25,13 @@ pub(crate) trait ErasedLoop<V: TapeValue>: Send + Sync {
         state: &mut [Dual<V>],
         parameters: &[Dual<V>],
     ) -> Result<(), SciOxideError>;
-    /// Replaces `adjoint` by the pullback of step `index` at `state` and adds the
-    /// parameter part to `parameter_adjoint`, recording the step on `tape`.
-    #[allow(clippy::too_many_arguments)]
-    fn pull_step(
+    /// Records the step once for all the active rows.
+    fn record_step(
         &self,
         tape: &mut Tape<V>,
         index: usize,
-        point: &mut [V],
-        gradient: &mut [V],
-        adjoint: &mut [V],
-        parameter_adjoint: &mut [V],
+        point: &[V],
+        n: usize,
     ) -> Result<(), SciOxideError>;
 }
 
@@ -62,32 +59,18 @@ where
         self.step(index, state, parameters)
     }
 
-    fn pull_step(
+    fn record_step(
         &self,
         tape: &mut Tape<V>,
         index: usize,
-        point: &mut [V],
-        gradient: &mut [V],
-        adjoint: &mut [V],
-        parameter_adjoint: &mut [V],
+        point: &[V],
+        n: usize,
     ) -> Result<(), SciOxideError> {
-        let n = adjoint.len();
-        let cx = ExecutionContext::sequential();
-        let mut linear = tape.linearize(
-            |x, y| {
-                let (state, parameters) = x.split_at(n);
-                y.extend_from_slice(state);
-                self.step(index, y, parameters)
-            },
-            point,
-            cx,
-        )?;
-        linear.vjp_into(adjoint, gradient, cx)?;
-        adjoint.copy_from_slice(&gradient[..n]);
-        for (target, &g) in parameter_adjoint.iter_mut().zip(&gradient[n..]) {
-            *target += g;
-        }
-        Ok(())
+        tape.record(point, &|x, y| {
+            let (state, parameters) = x.split_at(n);
+            y.extend_from_slice(state);
+            self.step(index, y, parameters)
+        })
     }
 }
 
@@ -95,109 +78,179 @@ fn buffer<T: Clone>(len: usize, fill: T) -> Result<Vec<T>, SciOxideError> {
     scioxide_core::backend::try_filled(len, fill, scioxide_core::quantity!("loop_scratch"))
 }
 
-/// Adds the pullback of the whole loop: `(s̄₀, p̄) += Jᵀ·s̄_N`.
-pub(crate) fn pullback<V: TapeValue>(
-    body: &Arc<dyn ErasedLoop<V>>,
-    steps: usize,
-    schedule: &CheckpointSchedule,
-    inputs: &[V],
-    output_adjoints: &[V],
-    input_adjoints: &mut [V],
-) -> Result<(), SciOxideError> {
-    let mut tape = Tape::new(TapeOptions::new());
-    pullback_on(
-        &mut tape,
-        body,
-        steps,
-        schedule,
-        inputs,
-        output_adjoints,
-        input_adjoints,
-    )
+/// Scratch for one nesting level. The vector holds at most one inner
+/// tape, giving fallible allocation and indirection for nested loops.
+#[derive(Debug)]
+pub(super) struct Replay<V: TapeValue> {
+    inner: Vec<Tape<V>>,
+    values: Vec<V>,
+    control: Vec<u64>,
 }
 
-/// [`pullback`] with the inner tape that records one step at a time.
-fn pullback_on<V: TapeValue>(
-    tape: &mut Tape<V>,
-    body: &Arc<dyn ErasedLoop<V>>,
-    steps: usize,
-    schedule: &CheckpointSchedule,
-    inputs: &[V],
-    output_adjoints: &[V],
-    input_adjoints: &mut [V],
-) -> Result<(), SciOxideError> {
-    let n = output_adjoints.len();
-    let q = inputs.len() - n;
-    let (initial, parameters) = inputs.split_at(n);
-    let zero = V::zero();
-    let snapshot_len = scioxide_core::backend::checked_mul(
-        schedule.checkpoint_slots() + 1,
-        n,
-        scioxide_core::quantity!("loop_scratch"),
-    )?;
-    let mut snapshots = buffer(snapshot_len, zero)?;
-    snapshots[..n].copy_from_slice(initial);
-    let mut control = buffer(schedule.control_slots(), 0_u64)?;
-    let mut current = buffer(n, zero)?;
-    let mut before = buffer(n, zero)?;
-    let mut adjoint = buffer(n, zero)?;
-    adjoint.copy_from_slice(output_adjoints);
-    let mut parameter_adjoint = buffer(q, zero)?;
-    let mut point = buffer(n + q, zero)?;
-    let mut gradient = buffer(n + q, zero)?;
-    // An explicit schedule restores the states at its boundaries but emits no `Save`:
-    // its consumer stores them on the forward pass. The loop ran on values when it
-    // was recorded, so store them here with one pass up to the last boundary.
-    if let Some(boundaries) = schedule.boundaries() {
-        current.copy_from_slice(initial);
-        let mut reached = 0;
-        for (slot, &boundary) in boundaries.iter().enumerate().skip(1) {
-            for index in reached..boundary {
-                body.advance(index, &mut current, parameters)?;
-            }
-            reached = boundary;
-            snapshots[slot * n..(slot + 1) * n].copy_from_slice(&current);
+impl<V: TapeValue> Replay<V> {
+    pub(super) const fn new() -> Self {
+        Self {
+            inner: Vec::new(),
+            values: Vec::new(),
+            control: Vec::new(),
         }
     }
-    schedule.visit(steps, &mut control, |action| {
-        match action {
-            CheckpointAction::Restore { slot, .. } => {
-                current.copy_from_slice(&snapshots[slot * n..(slot + 1) * n]);
+
+    pub(super) fn reserved_bytes(&self) -> usize {
+        self.inner.capacity() * size_of::<Tape<V>>()
+            + self.values.capacity() * size_of::<V>()
+            + self.control.capacity() * size_of::<u64>()
+            + self.inner.first().map_or(0, Tape::reserved_bytes)
+    }
+
+    /// Bytes for the largest step result beyond the retained stage.
+    pub(super) fn extra_stage(&self, inputs: usize, width: usize) -> Option<usize> {
+        let retained = self
+            .inner
+            .first()
+            .map_or(0, |t| t.adjoints.stage.capacity());
+        inputs
+            .checked_mul(width)?
+            .saturating_sub(retained)
+            .checked_mul(size_of::<V>())
+    }
+
+    fn prepare(
+        &mut self,
+        values: usize,
+        controls: usize,
+        budget: Budget,
+    ) -> Result<(), SciOxideError> {
+        use scioxide_core::{backend::checked_mul, quantity};
+        let scratch = quantity!("loop_scratch");
+        let budget = budget
+            .including(size_of::<Tape<V>>())?
+            .including(checked_mul(
+                values.max(self.values.capacity()),
+                size_of::<V>(),
+                scratch,
+            )?)?
+            .including(checked_mul(
+                controls.max(self.control.capacity()),
+                size_of::<u64>(),
+                scratch,
+            )?)?;
+        if let Some(inner) = self.inner.first() {
+            budget.including(inner.reserved_bytes())?;
+        } else {
+            scioxide_core::backend::try_reserve(&mut self.inner, 1, scratch)?;
+            self.inner.push(Tape::default());
+        }
+        self.inner[0].options = TapeOptions::new().with_byte_limit(budget.remaining());
+        super::tape::grow(&mut self.values, values, V::zero(), scratch)?;
+        super::tape::grow(&mut self.control, controls, 0, scratch)
+    }
+
+    /// Replays primal states once per block, keeping the running state
+    /// adjoints in the seed buffer and accumulating parameter adjoints by row.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn pullback(
+        &mut self,
+        body: &dyn ErasedLoop<V>,
+        count: usize,
+        schedule: &CheckpointSchedule,
+        inputs: &[V],
+        adjoints: &mut [V],
+        gradients: &mut [V],
+        budget: Budget,
+        context: ExecutionContext<'_>,
+    ) -> Result<(), SciOxideError> {
+        use scioxide_core::{
+            backend::{checked_add, checked_mul},
+            quantity,
+        };
+        let n = adjoints.len() / count;
+        let (initial, parameters) = inputs.split_at(n);
+        let scratch = quantity!("loop_scratch");
+        let snapshots_len = checked_mul(
+            checked_add(schedule.checkpoint_slots(), 1, scratch)?,
+            n,
+            scratch,
+        )?;
+        let len = checked_add(
+            snapshots_len,
+            checked_add(n, inputs.len(), scratch)?,
+            scratch,
+        )?;
+        self.prepare(len, schedule.control_slots(), budget)?;
+        let tape = &mut self.inner[0];
+        tape.reserve_variables(checked_add(inputs.len(), n, scratch)?)?;
+        let (snapshots, rest) = self.values[..len].split_at_mut(snapshots_len);
+        let (current, point) = rest.split_at_mut(n);
+        snapshots[..n].copy_from_slice(initial);
+
+        // Explicit schedules restore precomputed boundaries and emit no Save.
+        if let Some(boundaries) = schedule.boundaries() {
+            current.copy_from_slice(initial);
+            let mut reached = 0;
+            for (slot, &boundary) in boundaries.iter().enumerate().skip(1) {
+                for index in reached..boundary {
+                    super::sweep::check_interval(index, context)?;
+                    body.advance(index, current, parameters)?;
+                }
+                reached = boundary;
+                snapshots[slot * n..(slot + 1) * n].copy_from_slice(current);
             }
-            CheckpointAction::Advance { start, end } => {
-                for index in start..end {
-                    if index + 1 == end {
-                        before.copy_from_slice(&current);
+        }
+        schedule.visit(schedule.steps(), &mut self.control, |action| {
+            match action {
+                CheckpointAction::Restore { slot, .. } => {
+                    current.copy_from_slice(&snapshots[slot * n..(slot + 1) * n]);
+                }
+                CheckpointAction::Advance { start, end } => {
+                    for index in start..end {
+                        super::sweep::check_interval(index, context)?;
+                        if index + 1 == end {
+                            point[..n].copy_from_slice(current);
+                        }
+                        body.advance(index, current, parameters)?;
                     }
-                    body.advance(index, &mut current, parameters)?;
+                }
+                CheckpointAction::Save { slot, .. } => {
+                    snapshots[slot * n..(slot + 1) * n].copy_from_slice(current);
+                }
+                CheckpointAction::Reverse { step } => {
+                    context.check()?;
+                    point[n..].copy_from_slice(parameters);
+                    body.record_step(tape, step, point, n)?;
+                    // A single product fits in the point storage now that the
+                    // step has been recorded. No extra staging is needed.
+                    let rows = if count == 1 && tape.recording.counts.calls == 0 {
+                        tape.vjp_into(adjoints, point, context)?;
+                        point.chunks_exact(inputs.len())
+                    } else {
+                        tape.products(count, Seeds::Rows(adjoints), context)?;
+                        tape.adjoints.stage.chunks_exact(inputs.len())
+                    };
+                    for ((state, gradient), row) in adjoints
+                        .chunks_exact_mut(n)
+                        .zip(gradients.chunks_exact_mut(inputs.len()))
+                        .zip(rows)
+                    {
+                        state.copy_from_slice(&row[..n]);
+                        for (target, &g) in gradient[n..].iter_mut().zip(&row[n..]) {
+                            *target += g;
+                        }
+                    }
                 }
             }
-            CheckpointAction::Save { slot, .. } => {
-                snapshots[slot * n..(slot + 1) * n].copy_from_slice(&current);
-            }
-            CheckpointAction::Reverse { step } => {
-                point[..n].copy_from_slice(&before);
-                point[n..].copy_from_slice(parameters);
-                body.pull_step(
-                    tape,
-                    step,
-                    &mut point,
-                    &mut gradient,
-                    &mut adjoint,
-                    &mut parameter_adjoint,
-                )?;
+            Ok(())
+        })?;
+        for (gradient, state) in gradients
+            .chunks_exact_mut(inputs.len())
+            .zip(adjoints.chunks_exact(n))
+        {
+            for (target, &a) in gradient.iter_mut().zip(state) {
+                *target += a;
             }
         }
         Ok(())
-    })?;
-    let (state_adjoint, rest) = input_adjoints.split_at_mut(n);
-    for (target, &a) in state_adjoint.iter_mut().zip(&adjoint) {
-        *target += a;
     }
-    for (target, &a) in rest.iter_mut().zip(&parameter_adjoint) {
-        *target += a;
-    }
-    Ok(())
 }
 
 /// Writes the tangent of the final state by running the loop on duals.
@@ -302,33 +355,27 @@ mod tests {
     #[test]
     fn the_inner_tape_holds_one_step() {
         let body: Arc<dyn ErasedLoop<f64>> = Arc::new(Growth);
-        let mut one = Tape::new(TapeOptions::new());
-        let schedule = CheckpointSchedule::binomial(1, 0).unwrap();
-        let mut adjoints = [0.0; 3];
-        pullback_on(
-            &mut one,
-            &body,
-            1,
-            &schedule,
-            &[1.0, 0.0, 0.1],
-            &[1.0, 1.0],
-            &mut adjoints,
-        )
-        .unwrap();
-        for (steps, slots) in [(40, 1), (40, 2), (40, 5)] {
+        let reverse = |steps, slots| {
+            let mut replay = Replay::new();
             let schedule = CheckpointSchedule::binomial(steps, slots).unwrap();
-            let mut inner = Tape::new(TapeOptions::new());
             let mut adjoints = [0.0; 3];
-            pullback_on(
-                &mut inner,
-                &body,
-                steps,
-                &schedule,
-                &[1.0, 0.0, 0.1],
-                &[1.0, 1.0],
-                &mut adjoints,
-            )
-            .unwrap();
+            replay
+                .pullback(
+                    body.as_ref(),
+                    1,
+                    &schedule,
+                    &[1.0, 0.0, 0.1],
+                    &mut [1.0, 1.0],
+                    &mut adjoints,
+                    Budget::default(),
+                    ExecutionContext::sequential(),
+                )
+                .unwrap();
+            (replay.inner.pop().unwrap(), adjoints)
+        };
+        let (one, _) = reverse(1, 0);
+        for (steps, slots) in [(40, 1), (40, 2), (40, 5)] {
+            let (inner, adjoints) = reverse(steps, slots);
             assert_eq!(inner.requirements(), one.requirements());
             assert_eq!(inner.report().words(), one.report().words());
             // d s₀ / d s₀(0) = 1.1^steps.

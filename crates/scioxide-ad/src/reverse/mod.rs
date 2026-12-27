@@ -21,6 +21,7 @@ mod var;
 mod variables;
 mod word;
 
+pub use block::AdjointWorkspace;
 pub use external::ExternalRule;
 pub use linearization::Linearization;
 pub use operator::{HessianOperator, JacobianOperator};
