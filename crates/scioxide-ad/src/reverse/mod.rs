@@ -1,5 +1,6 @@
 //! Reverse mode: variables recorded on a caller-owned tape.
 
+mod block;
 mod call;
 mod external;
 mod linearization;
