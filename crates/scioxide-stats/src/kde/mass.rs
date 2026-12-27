@@ -11,7 +11,7 @@ use scioxide_core::{ExecutionContext, RealScalar, SciOxideError};
 
 impl<S: RealScalar> RawGaussianKde<S> {
     /// Integrates the density over the box `[lower, upper]`, intersected with the
-    /// support, from normal CDF differences. Bounds may be infinite. Requires a
+    /// support, from normal log probabilities. Bounds may be infinite. Requires a
     /// diagonal kernel covariance.
     ///
     /// # Errors
@@ -199,67 +199,84 @@ pub(super) fn normal_interval_mass<S: RealScalar>(
                 scioxide_core::RealScalar::into_f64(low),
             )?)?
             .div(scale)?;
+        let half = width.mul(Scaled::<f64>::from_value(0.5)?)?;
         let middle = Scaled::<f64>::from_value(scioxide_core::RealScalar::into_f64(low))?
             .sub(Scaled::<f64>::from_value(
                 scioxide_core::RealScalar::into_f64(center),
             )?)?
             .div(scale)?
-            .add(width.mul(Scaled::<f64>::from_value(0.5)?)?)?;
+            .add(half)?;
         if let Ok(middle) = middle.round_to::<f64>()
-            && width
-                .abs_cmp(Scaled::<f64>::from_value(0.1 / (1. + middle.abs()))?)
-                .is_lt()
+            && (middle * 0.5 * middle).is_finite()
+            && half.abs_cmp(Scaled::<f64>::from_value(39.0)?).is_lt()
         {
-            // A narrow interval is integrated in log space: its width need not
-            // be representable as a scalar probability. Gaussian quadrature
-            // avoids both CDF cancellation and PDF underflow in the tails.
-            const X: [f64; 4] = [
-                0.1834346424956498,
-                0.525532409916329,
-                0.7966664774136267,
-                0.9602898564975363,
-            ];
-            const W: [f64; 4] = [
-                0.362683783378362,
-                0.3137066458778873,
-                0.2223810344533745,
-                0.1012285362903763,
-            ];
-            let half = width.round_to::<f64>()? * 0.5;
-            let mut terms = [0.0; 8];
-            for ((pair, x), w) in terms.chunks_exact_mut(2).zip(X).zip(W) {
-                let h = half * x;
-                pair[0] = w.ln() - 0.5 * (middle - h).powi(2);
-                pair[1] = w.ln() - 0.5 * (middle + h).powi(2);
+            let half = half.round_to::<f64>()?;
+            // The leading correction to the mean density is (m²−1)h²/6.
+            // Below ε/6 keep the scaled width, even if h rounded to zero
+            // or lost significant bits in the subnormal range.
+            if half * (1.0 + middle.abs()) <= f64::EPSILON.sqrt() {
+                return Ok(NormalMass {
+                    width,
+                    log_average: -0.5 * core::f64::consts::TAU.ln() - (0.5 * middle) * middle,
+                });
             }
-            let sum = logsumexp(&terms)?;
             return Ok(NormalMass {
-                width,
-                log_average: -core::f64::consts::LN_2 - 0.5 * (2. * core::f64::consts::PI).ln()
-                    + sum,
+                width: Scaled::<f64>::ONE,
+                log_average: scioxide_special::normal_log_interval(middle, half)?,
             });
         }
     }
-    let low = standardized(low, center, scale)?;
-    let high = standardized(high, center, scale)?;
-    let tail = |x: f64| {
-        if x == f64::INFINITY {
-            Ok(0.0)
-        } else if x == f64::NEG_INFINITY {
-            Ok(1.0)
-        } else {
-            scioxide_special::erfc(x / core::f64::consts::SQRT_2).map(|value| value * 0.5)
-        }
-    };
-    let probability = if low >= 0. {
-        tail(low)? - tail(high)?
-    } else if high <= 0. {
-        tail(-high)? - tail(-low)?
+    // An infinite bound or half-width ≥ 39 leaves a negligible farther
+    // tail. Use the original nearer bound: recentering [1, 1e20] loses 1.
+    // If even the log mass overflows, the box contributes zero.
+    let lower = standardized(low, center, scale)?;
+    let upper = standardized(high, center, scale)?;
+    let near = lower.max(-upper);
+    let log_average = if near < -39.0 {
+        0.0
+    } else if !(near * 0.5 * near).is_finite() {
+        f64::NEG_INFINITY
     } else {
-        1. - tail(-low)? - tail(high)?
+        scioxide_special::normal_log_sf(near)?
     };
     Ok(NormalMass {
         width: Scaled::<f64>::ONE,
-        log_average: probability.ln(),
+        log_average,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subnormal_half_widths_keep_the_original_mass_ratio() -> Result<(), SciOxideError> {
+        // Widths 3 and 4 in units of the least subnormal have equal
+        // rounded half-widths. A width of 1 has a zero rounded half-width.
+        let mass = |bits| normal_interval_mass(0., f64::from_bits(bits), 0., Scaled::ONE);
+        let full = mass(4)?;
+        for n in 1..=4 {
+            let fraction = mass(n)?.log_ratio(full)?.exp();
+            assert!((fraction - n as f64 / 4.).abs() <= 2. * f64::EPSILON);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn box_log_masses_survive_probability_underflow() -> Result<(), SciOxideError> {
+        // mpmath 1.3.0, 100 digits, differences of erfc tails at the exact
+        // binary64 endpoints. Allow 8ε for standardization and the log kernel.
+        for (lo, hi, expected) in [
+            (40.0, 41.0, -804.6084420137538),
+            (40.1, 41.3, -808.6159357902926),
+            (40.0, 118.0, -804.6084420137538),
+            (40.0, f64::INFINITY, -804.6084420137538),
+        ] {
+            for (a, b) in [(lo, hi), (-hi, -lo)] {
+                let log = normal_interval_mass(a, b, 0.0, Scaled::ONE)?.log_value()?;
+                assert!((log - expected).abs() <= 8.0 * f64::EPSILON * expected.abs());
+            }
+        }
+        Ok(())
+    }
 }

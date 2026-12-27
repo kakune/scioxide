@@ -44,24 +44,6 @@ pub(crate) fn normal_log(x: f64, upper: bool) -> Result<f64, SciOxideError> {
     let n = crate::Normal::<f64>::standard();
     if upper { n.log_sf(x) } else { n.log_cdf(x) }
 }
-pub(crate) fn normal_log_interval(a: f64, b: f64) -> Result<f64, SciOxideError> {
-    // Use a centered expansion for narrow finite intervals; otherwise delegate
-    // stable tail selection to the shared logarithmic interval evaluator.
-    if !a.is_finite() || !b.is_finite() || a >= b {
-        return crate::log_interval_probability(&crate::Normal::<f64>::standard(), a, b);
-    }
-    let width = b - a;
-    let middle = a * 0.5 + b * 0.5;
-    if width * (1.0 + middle.abs()) <= f64::SQRT_EPSILON.sqrt() {
-        // Centered Gaussian integral: phi(m) w [1+(m²-1)w²/24+O(w⁴)].
-        // This threshold puts the next Hermite term below working precision
-        // and avoids subtracting nearly identical normal tails.
-        let correction = (middle * middle - 1.0) * width * width / 24.0;
-        return Ok(normal_log_density(middle) + width.ln() + correction.ln_1p());
-    }
-    crate::log_interval_probability(&crate::Normal::<f64>::standard(), a, b)
-}
-
 /// Natural logarithm of 2 pi in the working precision.
 pub(crate) fn log_two_pi<S: RealScalar>() -> S {
     S::TAU.ln()
@@ -163,16 +145,6 @@ pub(super) fn log_gamma_ratio_remainder(z: f64, shift: f64) -> Result<f64, SciOx
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn narrow_normal_intervals_keep_the_density_limit() {
-        let width = 1e-12;
-        let result = normal_log_interval(2., 2. + width).unwrap();
-        let expected = normal_log_density(2.) + (2. + width - 2.).ln();
-        assert!((result - expected).abs() < 1e-10);
-        assert_eq!(normal_log_interval(1., 1.).unwrap(), f64::NEG_INFINITY);
-        assert!(normal_log_interval(2., 1.).is_err());
-    }
 
     #[test]
     fn log_gamma_ratio_forms_agree() {

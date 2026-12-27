@@ -2,7 +2,7 @@
 use super::*;
 use crate::distribution::LawOptions;
 use chi_f_t::scale_integral;
-use math::{boundary, log_interval, log_phi, normal_log, real_integral};
+use math::{boundary, log_phi, normal_log, real_integral};
 /// Studentized range distribution with `k > 1` groups and `ν > 0` degrees of freedom.
 ///
 /// For integer `k`, `Q = (max Zᵢ − min Zᵢ) / √(V/ν)`, where `Z₁, …, Z_k` are
@@ -262,7 +262,7 @@ fn normal_range(k: f64, x: f64, q: Query, w: &mut Work) -> Result<f64, SciOxideE
     if k == 3.0 {
         let density = |y: f64| -> Result<f64, SciOxideError> {
             Ok((3.0 / core::f64::consts::PI.sqrt()).ln() - y * y / 4.0
-                + log_interval(-y / 6.0_f64.sqrt(), y / 6.0_f64.sqrt())?)
+                + scioxide_special::normal_log_interval(0.0, y / 6.0_f64.sqrt())?)
         };
         if q == Query::Density {
             w.charge(1)?;
@@ -292,11 +292,13 @@ fn normal_range(k: f64, x: f64, q: Query, w: &mut Work) -> Result<f64, SciOxideE
     }
     // Minimum density k*phi(z)*SF(z)^(k-1); the difference below integrates
     // the upper tail positively without subtracting a completed CDF from one.
+    let half = x * 0.5;
     real_integral(
         |z, _| {
-            let interval = log_interval(z, z + x)?;
+            // Keep the original width. The upper tail uses a different integrand.
+            let interval = || scioxide_special::normal_log_interval(z + half, half);
             let conditional = match q {
-                Query::Lower => (k - 1.0) * interval,
+                Query::Lower => (k - 1.0) * interval()?,
                 Query::Upper => {
                     let base = normal_log(z, true)?;
                     let ratio = normal_log(z + x, true)? - base;
@@ -307,7 +309,7 @@ fn normal_range(k: f64, x: f64, q: Query, w: &mut Work) -> Result<f64, SciOxideE
                     };
                     (k - 1.0) * base + difference
                 }
-                Query::Density => (k - 1.0).ln() + log_phi(z + x) + (k - 2.0) * interval,
+                Query::Density => (k - 1.0).ln() + log_phi(z + x) + (k - 2.0) * interval()?,
             };
             Ok(k.ln() + log_phi(z) + conditional)
         },

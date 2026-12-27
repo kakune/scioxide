@@ -201,9 +201,7 @@ pub(super) fn real_integral(
 }
 
 use crate::distribution::special::beta_leading_log;
-pub(super) use crate::distribution::special::{
-    normal_log, normal_log_density as log_phi, normal_log_interval as log_interval,
-};
+pub(super) use crate::distribution::special::{normal_log, normal_log_density as log_phi};
 /// Incomplete beta evaluated from logarithmic coordinates, preserving tiny tails.
 pub(super) fn beta_log(
     a: f64,
