@@ -38,8 +38,12 @@ impl<S: RealScalar> sealed::Value for S {
 
 impl<S: RealScalar> sealed::Map<S> for S {
     #[inline(always)]
-    fn map_all<F: FnMut(S) -> [S; 3]>(_: Token, x: Self, rule: &mut F) -> [Self; 3] {
-        rule(x)
+    fn map_rule(_: Token, x: Self, rule: &mut impl sealed::Rule<S>) -> Self {
+        rule.value([x])[0]
+    }
+    #[inline(always)]
+    fn map_all(_: Token, x: Self, rule: &mut impl sealed::Rule<S>) -> [Self; 3] {
+        rule.evaluate([x]).map(|[v]| v)
     }
 
     #[inline(always)]

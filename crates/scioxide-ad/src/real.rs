@@ -6,6 +6,7 @@ use core::ops::{
     Add, AddAssign, BitAnd, BitOr, Div, DivAssign, Mul, MulAssign, Neg, Not, Rem, Sub, SubAssign,
 };
 
+use crate::probability::Normal;
 use scioxide_core::{RealScalar, SciOxideError};
 
 pub(crate) mod sealed;
@@ -289,6 +290,76 @@ pub trait Real<S: RealScalar = f64>:
     unary_functions!(declare_unary);
     binary_functions!(declare_binary);
 
+    /// Computes the error function, preserving small arguments and signed zero.
+    /// The limits at `−∞` and `+∞` are `−1` and `1`, with zero derivatives.
+    /// For concrete floats, write `Real::erf(x)` to avoid name collisions.
+    /// Derivatives through total order two follow the [normal rules](crate#normal-probabilities).
+    #[inline]
+    #[must_use]
+    fn erf(self) -> Self {
+        Self::map_rule(sealed::Token(()), self, &mut Normal::Erf)
+    }
+    /// Computes the complementary error function directly, including small tails.
+    /// The limits at `−∞` and `+∞` are `2` and `0`, with zero derivatives.
+    /// For concrete floats, write `Real::erfc(x)` to avoid name collisions.
+    /// See the [normal rules](crate#normal-probabilities).
+    #[inline]
+    #[must_use]
+    fn erfc(self) -> Self {
+        Self::map_rule(sealed::Token(()), self, &mut Normal::Erfc)
+    }
+    /// Computes the inverse complementary error function on `[0, 2]`.
+    /// The endpoints give `+∞` and `−∞` with NaN derivatives.
+    /// Outside the interval the result is NaN. See the [normal rules](crate#normal-probabilities).
+    #[inline]
+    #[must_use]
+    fn erfcinv(self) -> Self {
+        Self::map_rule(sealed::Token(()), self, &mut Normal::Erfcinv)
+    }
+    /// Computes the standard normal density `φ(x) = exp(−x²/2)/√(2π)`.
+    ///
+    /// Both infinities give zero with zero derivatives. NaN propagates.
+    /// A compensated exponential preserves higher derivatives, including
+    /// all orders of [`Jet`](crate::Jet). Work per lane is bounded for a
+    /// fixed number type. Only tape recording can allocate.
+    /// See the [accuracy tests](crate#accuracy).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scioxide_ad::{Dual, Real};
+    /// let p = Dual::variable(1.0_f64).normal_pdf();
+    /// assert!((p.value() - 0.241_970_724_519_143_37).abs() < 1e-15);
+    /// assert!((p.derivative() + p.value()).abs() < 1e-15);
+    /// ```
+    #[inline]
+    #[must_use]
+    fn normal_pdf(self) -> Self {
+        crate::probability::density(self, Self::Base::zero())
+    }
+    /// Computes the standard normal CDF, with limits `0` and `1` and zero
+    /// derivatives at `−∞` and `+∞`. See the [normal rules](crate#normal-probabilities).
+    ///
+    /// ```
+    /// use scioxide_ad::{Dual, Real};
+    /// let p = Dual::variable(0.0_f64).normal_cdf();
+    /// assert_eq!(p.value(), 0.5);
+    /// assert!((p.derivative() - 0.398_942_280_401_432_7).abs() < 1e-15);
+    /// ```
+    #[inline]
+    #[must_use]
+    fn normal_cdf(self) -> Self {
+        Self::map_rule(sealed::Token(()), self, &mut Normal::Cdf)
+    }
+    /// Computes the standard normal quantile on `[0, 1]`.
+    /// The endpoints give `−∞` and `+∞` with NaN derivatives.
+    /// Outside the interval the result is NaN. See the [normal rules](crate#normal-probabilities).
+    #[inline]
+    #[must_use]
+    fn normal_quantile(self) -> Self {
+        Self::map_rule(sealed::Token(()), self, &mut Normal::Quantile)
+    }
+
     /// Returns `xⁿ` for an integer exponent.
     #[must_use]
     fn powi(self, exponent: i32) -> Self;
@@ -321,8 +392,7 @@ pub trait Real<S: RealScalar = f64>:
     /// ```
     #[must_use]
     fn map_scalar(self, mut rule: impl FnMut(S) -> [S; 3]) -> Self {
-        let [value, _, _] = <Self as sealed::Map<S>>::map_all(sealed::Token(()), self, &mut rule);
-        value
+        Self::map_rule(sealed::Token(()), self, &mut rule)
     }
 
     /// Applies a fallible scalar function as [`Real::map_scalar`] does.

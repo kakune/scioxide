@@ -22,6 +22,7 @@ assert!((reverse.as_slice()[0] - expected).abs() < 1e-15);
 ## Main entry points
 
 - Number types: `Real`, `Lanes`, `Dual`, `MultiDual`, `Jet`, `Var`.
+- Normal probabilities: `Real::erf`, `Real::erfc`, `Real::erfcinv`, `Real::normal_pdf`, `Real::normal_cdf`, `Real::normal_quantile`, `normal_interval`, `bivariate_normal_cdf`.
 - One call per derivative: `grad`, `value_and_grad`, `vjp`, `jacobian`, `hvp`, `hessian`, `sparse_jacobian`, `sparse_hessian`, `jvp`, `jet`.
 - Reverse mode with reuse: `Tape`, `Linearization`, `JacobianOperator`, `HessianOperator`.
 - Batches: `BatchFunction`, `batch_mean`, `batch_mean_and_grad`, `BatchPlan`, `BatchWorkspace`, `BatchDataFn`.

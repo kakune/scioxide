@@ -57,6 +57,9 @@
 //!   pack, with and without derivatives, sequentially or in parallel with identical
 //!   results. Items come from any [`BatchData`] source: a slice, `Vec` or array
 //!   table, or a closure through [`BatchDataFn`].
+//! - Normal probabilities: [`Real::erf`], [`Real::erfc`], [`Real::erfcinv`],
+//!   [`Real::normal_pdf`], [`Real::normal_cdf`], [`Real::normal_quantile`], [`normal_interval`]
+//!   and [`bivariate_normal_cdf`].
 //! - Structured operations, valid for every number type: [`dot`], [`gemv_into`],
 //!   [`gemm_into`], [`solve_into`], [`cholesky_into`], [`qr_into`],
 //!   [`least_squares_into`], [`logsumexp`], [`softmax_into`], [`log_softmax_into`],
@@ -101,6 +104,35 @@
 //! add in chain-rule accumulation and Taylor recurrences. The scalar `sinc`
 //! derivative kernels use explicitly fused products to recover rounding residuals;
 //! the fused operation has the same semantics with and without hardware FMA.
+//!
+//! ## Normal probabilities
+//!
+//! The five rules in the table use binary64 arithmetic, including for binary32
+//! lanes. [`scioxide_special::backend`] supplies fixed-width values. Near
+//! zero, `erf` is evaluated directly. Each rule carries derivatives through
+//! total order two as [`Real::map_scalar`] does. Write `q = f(x)` and let
+//! `φ` be the standard normal density [`Real::normal_pdf`].
+//!
+//! | Function | `f′` | `f″` |
+//! |---|---|---|
+//! | [`Real::erf`] | `2 exp(−x²)/√π` | `−2x f′` |
+//! | [`Real::erfc`] | `−2 exp(−x²)/√π` | `−2x f′` |
+//! | [`Real::erfcinv`] | `−√π exp(q²)/2` | `2q f′²` |
+//! | [`Real::normal_cdf`] | `φ(x)` | `−x f′` |
+//! | [`Real::normal_quantile`] | `1/φ(q)` | `q f′²` |
+//!
+//! The density itself uses the elementary exponential with a passive
+//! correction for rounding in the square. Its derivatives `−xφ(x)` and
+//! `(x²−1)φ(x)` extend to higher orders by nesting or Taylor expansion.
+//! The density and the five rules account for rounding in the Gaussian
+//! exponent. [`normal_interval`] retains the low parts of the endpoints and
+//! switches to hyperbolic functions when the densities nearly coincide.
+//!
+//! Invalid inputs give NaN in the affected lane. Both derivatives of an
+//! inverse are NaN at its infinite endpoints. [`normal_interval`] and
+//! [`bivariate_normal_cdf`] evaluate partials in [`Real::Primal`] and use
+//! [`Real::combine`], so nested derivatives propagate and `Jet` coefficients
+//! above `c₁` are NaN. The usual product rules apply to undefined partials.
 //!
 //! ## Kinks
 //!
@@ -189,12 +221,20 @@
 //!
 //! # Accuracy
 //!
-//! - Values keep the envelopes of the `scioxide_core` elementary functions; the eight
+//! - Values keep the envelopes of the `scioxide_core` elementary functions. The eight
 //!   lane kernels (`exp`, `exp_m1`, `ln`, `ln_1p`, `sin`, `cos`, `tanh`, `powf`) are
-//!   within 4 ulps and can differ from the scalar function in the last ulps; every
-//!   other lane operation equals the scalar function bit for bit, and results are
-//!   identical for every lane width.
-//! - First partials of the unary functions are within 64 ulps of the
+//!   within 4 ulps and can differ from the scalar function in the last ulps.
+//!   Operations built from those kernels, including [`Real::normal_pdf`], can
+//!   inherit that difference. Results are identical for every lane width.
+//! - Normal probability values follow the [special function accuracy
+//!   table](scioxide_special#accuracy). On the binary64 reference grid,
+//!   `φ`, `φ′` and `Φ′` for `|x| ≤ 37` and both [`normal_interval`] partials
+//!   for centers 8 and 30 and half-widths from `2⁻⁶⁰` to 10.1 have relative
+//!   error at most `8ε` for normal results, with `ε = 2⁻⁵²`. This excludes
+//!   inverse derivatives, whose exponent amplifies errors in `q` in the tails.
+//!   At centers 0.5, 2 and 8 with half-widths `2⁻⁶⁰` and `1e−16`, all four
+//!   interval Hessian entries agree with the references within `32ε` relative.
+//! - First partials of the elementary unary functions are within 64 ulps of the
 //!   high-precision references (6 ulps for `log10` and `tanh` near their boundaries,
 //!   2 ulps for the constant-scaled `log2`, `log10`, `exp2`); first and second
 //!   derivatives of the stable transforms within 64 ulps.
@@ -254,6 +294,7 @@ mod complex;
 mod forward;
 mod lanes;
 mod options;
+mod probability;
 mod real;
 mod reverse;
 mod rules;
@@ -271,6 +312,7 @@ pub use complex::ComplexElementary;
 pub use forward::{Dual, Jet, MultiDual, jet, jvp};
 pub use lanes::{LaneMask, Lanes};
 pub use options::{DerivativeMode, JacobianMode, KinkPolicy, NonFinitePolicy};
+pub use probability::{bivariate_normal_cdf, normal_interval};
 pub use real::{BaseReal, Mask, Real};
 pub use reverse::{
     ExternalRule, HessianOperator, JacobianOperator, Linearization, Tape, TapeOptions, TapeReport,
