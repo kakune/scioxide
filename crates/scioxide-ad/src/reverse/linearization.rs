@@ -243,9 +243,10 @@ impl<'a, V: TapeValue> Linearization<'a, V> {
 
     /// Writes the dense Jacobian `J` (row-major, outputs × inputs) to `out`.
     ///
-    /// [`JacobianMode::Auto`] uses blocks of output rows when `m < n` and one
-    /// tangent sweep per input otherwise. Reverse sweeps seed the selected
-    /// outputs directly, without building an identity matrix.
+    /// [`JacobianMode::Auto`] compares estimated sweep counts. Reverse sweeps
+    /// seed the selected outputs directly, without building an identity matrix.
+    /// The two directions can differ in the last bits because they accumulate
+    /// contributions in different orders.
     ///
     /// # Errors
     ///
@@ -263,7 +264,14 @@ impl<'a, V: TapeValue> Linearization<'a, V> {
             .ok_or_else(|| SciOxideError::size_overflow(scioxide_core::quantity!("jacobian")))?;
         crate::support::check_len(out.len(), len)?;
         let reverse = match self.tape.options.jacobian_mode() {
-            JacobianMode::Auto => m < n,
+            JacobianMode::Auto => {
+                let width = if self.tape.options.byte_limit().is_some() {
+                    1
+                } else {
+                    AdjointWorkspace::<V>::ROWS
+                };
+                m.div_ceil(width) < n
+            }
             JacobianMode::Forward => false,
             JacobianMode::Reverse => true,
         };

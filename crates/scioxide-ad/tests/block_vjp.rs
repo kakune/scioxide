@@ -226,6 +226,17 @@ impl ExternalRule<f64> for Traced {
         Ok(())
     }
 
+    fn pushforward(
+        &self,
+        _: &[f64],
+        _: &[f64],
+        direction: &[f64],
+        out: &mut [f64],
+    ) -> Result<(), SciOxideError> {
+        out.copy_from_slice(direction);
+        Ok(())
+    }
+
     fn pullback(
         &self,
         _: &[f64],
@@ -283,6 +294,46 @@ fn identity<'a>(
         cx(),
     )
     .unwrap()
+}
+
+#[test]
+fn auto_compares_block_sweeps_with_input_columns_and_breaks_ties_forward() {
+    for (outputs, limit, reverse) in [
+        (1, Some(1 << 20), true),
+        (2, Some(1 << 20), false),
+        (2, None, true),
+        (8, None, true),
+        (9, None, false),
+    ] {
+        let trace = Arc::new(Traced::default());
+        let rule = Arc::clone(&trace) as Arc<dyn ExternalRule<f64>>;
+        let mut tape = Tape::new(TapeOptions::new().with_byte_limit(limit));
+        let mut linear = tape
+            .linearize(
+                |x, y| {
+                    let mut pair = [Var::zero(); 2];
+                    Var::external(&rule, x, &mut pair)?;
+                    y.extend(pair.into_iter().cycle().take(outputs));
+                    Ok(())
+                },
+                &[0.2, 0.4],
+                cx(),
+            )
+            .unwrap();
+        let mut jacobian = vec![0.0; 2 * outputs];
+        linear.jacobian_into(&mut jacobian, cx()).unwrap();
+        assert_eq!(trace.blocks.lock().unwrap().len(), usize::from(reverse));
+        for (index, row) in jacobian.chunks_exact(2).enumerate() {
+            assert_eq!(
+                row,
+                if index % 2 == 0 {
+                    [1.0, 0.0]
+                } else {
+                    [0.0, 1.0]
+                }
+            );
+        }
+    }
 }
 
 #[test]

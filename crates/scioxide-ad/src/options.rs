@@ -34,8 +34,11 @@ pub enum KinkPolicy {
 /// Selects the sweep direction of a dense Jacobian.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum JacobianMode {
-    /// Reverse sweeps when there are fewer outputs than inputs, tangent sweeps
-    /// otherwise.
+    /// Choose the direction with fewer estimated sweeps, preferring forward
+    /// on a tie. Count one forward sweep per input and one reverse sweep per
+    /// [block](crate::AdjointWorkspace::ROWS) of outputs. With a tape byte
+    /// limit, count one reverse sweep per output because a block may have
+    /// to shrink to one row.
     #[default]
     Auto,
     /// One tangent sweep per input.
