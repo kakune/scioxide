@@ -3,7 +3,7 @@
 use core::iter::{Product, Sum};
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Rem, Sub, SubAssign};
 
-use scioxide_core::{RealScalar, SciOxideError};
+use scioxide_core::RealScalar;
 
 use super::series;
 use crate::Real;
@@ -50,8 +50,9 @@ use crate::real::sealed::{self, Token};
 /// cases need every component of `x₀` and `y₀` to be zero or constant; otherwise a
 /// coefficient can be NaN. `atan2` and [`Real::combine`] are
 /// exact to first order and `exprel`, `sinc`, `sincpi`, [`Real::phi_function`] for
-/// positive orders, [`Real::map_scalar`] and the unary [normal probability rules](crate#normal-probabilities)
-/// to second order. Higher coefficients are NaN.
+/// positive orders, [`Real::map_scalar`], [`Real::map_scalars`] and the unary
+/// [normal probability rules](crate#normal-probabilities) to second order.
+/// Higher coefficients are NaN.
 ///
 /// # Accuracy
 ///
@@ -127,6 +128,20 @@ impl<V: sealed::Value, const N: usize> sealed::Value for Jet<V, N> {
 }
 
 impl<S: RealScalar, V: Real<S>, const N: usize> sealed::Map<S> for Jet<V, N> {
+    #[inline]
+    fn combine_matched(
+        _: Token,
+        arguments: &[Self],
+        value: <Self as Real<S>>::Primal,
+        partials: &[<Self as Real<S>>::Primal],
+    ) -> Self {
+        Self::new(series::combine(
+            arguments.iter().map(|argument| argument.coefficients),
+            value,
+            partials,
+        ))
+    }
+
     #[inline]
     fn map_all(token: Token, x: Self, rule: &mut impl sealed::Rule<S>) -> [Self; 3] {
         let derivatives = V::map_all(token, x.coefficients[0], rule);
@@ -573,14 +588,5 @@ impl<S: RealScalar, V: Real<S>, const N: usize> Real<S> for Jet<V, N> {
     #[inline]
     fn azmul(self, other: Self) -> Self {
         Self::new(series::azmul(&self.coefficients, &other.coefficients))
-    }
-
-    fn combine(arguments: &[Self], value: V, partials: &[V]) -> Result<Self, SciOxideError> {
-        crate::support::check_len(partials.len(), arguments.len())?;
-        Ok(Self::new(series::combine(
-            arguments.iter().map(|argument| argument.coefficients),
-            value,
-            partials,
-        )))
     }
 }

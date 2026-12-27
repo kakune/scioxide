@@ -312,6 +312,16 @@ impl<S: RealScalar, const W: usize> sealed::Map<S> for Lanes<S, W> {
         Self(rule.value(x.0))
     }
     #[inline]
+    fn combine_matched(
+        _: Token,
+        _: &[Self],
+        value: <Self as Real<S>>::Primal,
+        _: &[<Self as Real<S>>::Primal],
+    ) -> Self {
+        value
+    }
+
+    #[inline]
     fn map_all(_: Token, x: Self, rule: &mut impl sealed::Rule<S>) -> [Self; 3] {
         rule.evaluate(x.0).map(Self)
     }
@@ -510,17 +520,20 @@ impl<S: RealScalar, const W: usize> Real<S> for Lanes<S, W> {
     fn azmul(self, other: Self) -> Self {
         self.zip(other, crate::scalar::azmul)
     }
-
-    fn combine(arguments: &[Self], value: Self, partials: &[Self]) -> Result<Self, SciOxideError> {
-        crate::support::check_len(partials.len(), arguments.len())?;
-        Ok(value)
-    }
 }
 
 impl<S: RealScalar, const W: usize> BaseReal<S> for Lanes<S, W> {
     #[inline(always)]
     fn from_fn(value: impl FnMut(usize) -> S) -> Self {
         Self(arrays::build(S::ZERO, value))
+    }
+    #[inline(always)]
+    fn try_from_fn<E>(mut value: impl FnMut(usize) -> Result<S, E>) -> Result<Self, E> {
+        let mut entries = [S::ZERO; W];
+        for (lane, entry) in entries.iter_mut().enumerate() {
+            *entry = value(lane)?;
+        }
+        Ok(Self(entries))
     }
     #[inline(always)]
     fn lane(self, lane: usize) -> Option<S> {

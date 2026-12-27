@@ -17,6 +17,9 @@ Breaking changes increment the minor version before 1.0; compatible additions an
 - `scioxide-ad` differentiates φ-functions and logarithmic ratios and exposes the total derivative order as `Real::ORDER`.
 - Distributions, parabolic cylinder functions and statistics reuse the stable scalar kernels.
 - `scioxide-ad` adds iterator-based extrema with equal weights at ties, mergeable compensated sums and horizontal lane summation.
+- **Breaking change for 0.2.0** — `Real::try_map_scalar<E>` now accepts caller-defined errors and stops at the first failing lane.
+  If a closure only returns `Ok` and the surrounding code leaves the error type unspecified, use `Ok::<_, SciOxideError>([value, first, second])` or call `map_scalar`.
+- `scioxide-ad` accepts multivariate second-order rules evaluated per lane or supplied as base values.
 
 ## [0.1.0]
 

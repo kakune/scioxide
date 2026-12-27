@@ -66,8 +66,9 @@
 //!   [`implicit_solution_into`] and [`checkpointed_loop`].
 //! - Reductions: [`min_of`], [`max_of`], [`RealSum`] and [`Lanes::sum_lanes`].
 //! - Caller rules through
-//!   [`ExternalRule`], [`Real::map_scalar`] and [`Real::combine`]; complex values
-//!   through [`ComplexElementary`].
+//!   [`ExternalRule`], [`Real::map_scalar`], [`Real::map_scalars`],
+//!   [`Real::from_second_order`] and [`Real::combine`].
+//! - Complex values through [`ComplexElementary`].
 //!
 //! # Rules and conventions
 //!
@@ -89,7 +90,7 @@
 //! empty input. `Jet`
 //! computes coefficients by Taylor recurrences in `V` arithmetic; `atan2` and
 //! `combine` retain coefficients through `c₁`, and `exprel`, `sinc`, `sincpi` and
-//! [`Real::phi_function`] (positive orders), `map_scalar` through
+//! [`Real::phi_function`] (positive orders), `map_scalar` and `map_scalars` through
 //! `c₂`. Coefficients above those orders are NaN. [`implicit_solution_into`] builds its
 //! result with `combine` too.
 //!
@@ -165,18 +166,19 @@
 //!
 //! # Tapes
 //!
-//! A [`Tape`] holds plain vectors: `u64` statement words (one per statement of at
-//! most two arguments, more for `dot`, `combine`, lane `gather` and call
-//! statements), full and scalar partial columns, an adjoint per word and a call
-//! table. A transform builds
-//! a recorder on its stack whose columns are cell views of those vectors, so
+//! A [`Tape`] holds vectors of `u64` statement words, full and scalar partials,
+//! one adjoint per word and a call table. Unary and binary statements use one
+//! word. For `combine` and extrema only active arguments count toward the arity.
+//! Three or more require one word each plus two headers. `dot`, lane `gather`
+//! and calls also use extended statements.
+//! A transform builds a recorder on its stack with cell views of those vectors, so
 //! operators on [`Var`] append statements through shared references; there is no
 //! thread-local or global state. An operation whose operands are all passive
 //! records nothing; `x ± c` keeps the slot of `x`; `−x`, `x·c` and `x/c` record a
 //! unary statement with a constant partial; `x·y` records both operands as partials;
 //! elementary functions record their partial, except `floor`, `ceil`, `round`,
 //! `trunc` and `signum`, which return passive values and record nothing (their
-//! kinks are still counted). `dot`, `combine` and extrema of
+//! kinks are still counted). `dot`, `combine`, `map_scalars` and extrema of
 //! precomputed active values each record one statement. `select` and
 //! `gather` return the chosen `Var` on scalar tapes and record nothing; on lane
 //! tapes `select` records one statement when the lanes choose different sides and
@@ -305,6 +307,7 @@ mod reduce;
 mod reverse;
 mod rules;
 mod scalar;
+mod second_order;
 mod stable;
 mod structured;
 mod support;
@@ -326,6 +329,7 @@ pub use reverse::{
     TapeRequirements, TapeValue, Var, grad, hessian, hvp, jacobian, sparse_hessian,
     sparse_jacobian, value_and_grad, vjp,
 };
+pub use second_order::SecondOrder;
 pub use structured::{
     LoopBody, Residual, checkpointed_loop, cholesky_into, dot, gemm_into, gemv_into,
     implicit_solution_into, least_squares_into, log_softmax_into, logsumexp, qr_into, softmax_into,

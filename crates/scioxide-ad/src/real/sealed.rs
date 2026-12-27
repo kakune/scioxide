@@ -36,6 +36,16 @@ impl<S: RealScalar, F: FnMut(S) -> [S; 3]> Rule<S> for F {
 /// Per-type hooks of [`Real::map_scalar`](crate::Real::map_scalar) and
 /// [`Real::gather`](crate::Real::gather).
 pub trait Map<S: RealScalar>: Sized {
+    /// Applies the chain rule after the caller has established equal lengths.
+    fn combine_matched(
+        _: Token,
+        arguments: &[Self],
+        value: Self::Primal,
+        partials: &[Self::Primal],
+    ) -> Self
+    where
+        Self: crate::Real<S>;
+
     /// Applies just the value rule at the outermost level.
     #[inline]
     fn map_rule(token: Token, x: Self, rule: &mut impl Rule<S>) -> Self {
@@ -53,6 +63,26 @@ pub trait Map<S: RealScalar>: Sized {
         project: &P,
         index: &mut I,
     ) -> Self;
+}
+
+/// Transposes scalar rules into fixed-width base values.
+pub trait Collect<S: RealScalar>: Sized {
+    fn collect_lanes<const N: usize, E>(
+        token: Token,
+        rule: impl FnMut(usize) -> Result<crate::SecondOrder<S, N>, E>,
+    ) -> Result<crate::SecondOrder<Self, N>, E>;
+}
+
+/// Lifts an evaluated second-order rule through the derivative levels.
+pub trait Second<S: RealScalar>: Sized {
+    fn lift_many<const N: usize>(
+        token: Token,
+        args: [Self; N],
+        local: crate::SecondOrder<Self::Base, N>,
+        depth: usize,
+    ) -> crate::SecondOrder<Self, N>
+    where
+        Self: crate::Real<S>;
 }
 
 /// Componentwise and lane-weighted reductions.

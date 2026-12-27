@@ -20,7 +20,7 @@ inventory! {
     Real, BaseReal, Mask, TapeValue, BatchFunction, BatchData, ExternalRule, Residual, LoopBody,
     ComplexElementary,
     // Types.
-    RealSum, Lanes, LaneMask, Dual, MultiDual, Jet, Var, Tape, TapeOptions, TapeRequirements, TapeReport,
+    SecondOrder, RealSum, Lanes, LaneMask, Dual, MultiDual, Jet, Var, Tape, TapeOptions, TapeRequirements, TapeReport,
     Linearization, JacobianOperator, HessianOperator, JacobianMode, KinkPolicy, NonFinitePolicy,
     BatchPlan, BatchOptions, BatchOutputs, BatchWorkspace, BatchRequirements, BatchEstimate,
     BatchReduction, BatchMode, DerivativeMode, CheckpointSchedule, CheckpointAction, BatchDataFn,
@@ -53,7 +53,7 @@ fn root_exports(source: &str) -> BTreeSet<&str> {
 fn inventory_lists_every_root_export_once() {
     let listed: BTreeSet<_> = INVENTORY.iter().copied().collect();
     assert_eq!(listed.len(), INVENTORY.len(), "duplicate inventory entry");
-    assert_eq!(listed.len(), 68);
+    assert_eq!(listed.len(), 69);
     let root = root_exports(include_str!("../src/lib.rs"));
     let unlisted: Vec<_> = root.difference(&listed).collect();
     let stale: Vec<_> = listed.difference(&root).collect();

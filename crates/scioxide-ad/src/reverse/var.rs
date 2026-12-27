@@ -4,7 +4,7 @@ use core::fmt;
 use core::iter::{Product, Sum};
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Rem, Sub, SubAssign};
 
-use scioxide_core::{RealScalar, SciOxideError};
+use scioxide_core::RealScalar;
 
 use super::TapeValue;
 use super::recorder::{MIXED, Recorder};
@@ -290,6 +290,32 @@ impl<S: RealScalar, V: TapeValue<Scalar = S>> sealed::Map<S> for Var<'_, V> {
     fn map_rule(token: Token, x: Self, rule: &mut impl sealed::Rule<S>) -> Self {
         let [value, partial, _] = V::map_all(token, x.value, rule);
         x.full(value, partial, Class::Nonlinear)
+    }
+
+    #[inline]
+    fn combine_matched(
+        _: Token,
+        arguments: &[Self],
+        value: <Self as Real<S>>::Primal,
+        partials: &[<Self as Real<S>>::Primal],
+    ) -> Self {
+        let mut count = 0;
+        let inputs = arguments.iter().copied().inspect(|x| {
+            count += usize::from(x.is_active());
+        });
+        let Ok(recorder) = super::solve::common(inputs) else {
+            return Self::nan();
+        };
+        let Some(r) = recorder else {
+            return Self::passive_value(value);
+        };
+        let pairs = arguments.iter().copied().zip(partials.iter().copied());
+        if count == arguments.len() {
+            Self::record_partials(r, value, Class::Nonlinear, count, pairs)
+        } else {
+            let active = pairs.filter(|(x, _)| x.is_active());
+            Self::record_partials(r, value, Class::Nonlinear, count, active)
+        }
     }
 
     /// Records every supplied derivative so `Dual<Var>`, `MultiDual<Var>` and
@@ -663,21 +689,5 @@ impl<S: RealScalar, V: TapeValue<Scalar = S>> Real<S> for Var<'_, V> {
     fn azmul(self, other: Self) -> Self {
         let (x, y) = (self.value, other.value);
         self.pair_full(other, x.azmul(y), y, x, Class::Bilinear)
-    }
-
-    fn combine(arguments: &[Self], value: V, partials: &[V]) -> Result<Self, SciOxideError> {
-        crate::support::check_len(partials.len(), arguments.len())?;
-        let Ok(recorder) = super::solve::common(arguments.iter().copied()) else {
-            return Ok(Self::nan());
-        };
-        let Some(r) = recorder else {
-            return Ok(Self::passive_value(value));
-        };
-        let pairs = arguments
-            .iter()
-            .zip(partials)
-            .map(|(argument, &partial)| (argument.slot, Some(partial)));
-        let slot = r.extended(None, Class::Nonlinear, arguments.len(), pairs);
-        Ok(Self::active(value, slot, r))
     }
 }

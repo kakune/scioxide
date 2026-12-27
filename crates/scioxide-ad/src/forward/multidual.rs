@@ -154,6 +154,24 @@ impl<V: sealed::Value, const N: usize> sealed::Value for MultiDual<V, N> {
 
 impl<S: RealScalar, V: Real<S>, const N: usize> sealed::Map<S> for MultiDual<V, N> {
     #[inline]
+    fn combine_matched(
+        _: Token,
+        arguments: &[Self],
+        value: <Self as Real<S>>::Primal,
+        partials: &[<Self as Real<S>>::Primal],
+    ) -> Self {
+        let gradient = crate::arrays::build(V::zero(), |i| {
+            arguments
+                .iter()
+                .zip(partials)
+                .fold(V::constant(S::NEG_ZERO), |sum, (argument, &partial)| {
+                    sum + partial.azmul(argument.gradient[i])
+                })
+        });
+        Self::new(value, gradient)
+    }
+
+    #[inline]
     fn map_all(token: Token, x: Self, rule: &mut impl sealed::Rule<S>) -> [Self; 3] {
         let [f0, f1, f2] = V::map_all(token, x.value, rule);
         let nan = V::constant(S::NAN);
@@ -431,18 +449,5 @@ impl<S: RealScalar, V: Real<S>, const N: usize> Real<S> for MultiDual<V, N> {
                 self.gradient[i].azmul(other.value) + self.value.azmul(other.gradient[i])
             }),
         )
-    }
-
-    fn combine(arguments: &[Self], value: V, partials: &[V]) -> Result<Self, SciOxideError> {
-        crate::support::check_len(partials.len(), arguments.len())?;
-        let gradient = crate::arrays::build(V::zero(), |i| {
-            arguments
-                .iter()
-                .zip(partials)
-                .fold(V::constant(S::NEG_ZERO), |sum, (argument, &partial)| {
-                    sum + partial.azmul(argument.gradient[i])
-                })
-        });
-        Ok(Self::new(value, gradient))
     }
 }

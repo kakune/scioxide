@@ -1,6 +1,6 @@
 //! [`Real`] for the IEEE scalars `f32` and `f64`.
 
-use scioxide_core::{NumericScalar, RealScalar, SciOxideError, backend};
+use scioxide_core::{NumericScalar, RealScalar, backend};
 
 use crate::real::sealed::{self, Token};
 use crate::stable::{self, Stable};
@@ -41,6 +41,16 @@ impl<S: RealScalar> sealed::Map<S> for S {
     fn map_rule(_: Token, x: Self, rule: &mut impl sealed::Rule<S>) -> Self {
         rule.value([x])[0]
     }
+    #[inline]
+    fn combine_matched(
+        _: Token,
+        _: &[Self],
+        value: <Self as Real<S>>::Primal,
+        _: &[<Self as Real<S>>::Primal],
+    ) -> Self {
+        value
+    }
+
     #[inline(always)]
     fn map_all(_: Token, x: Self, rule: &mut impl sealed::Rule<S>) -> [Self; 3] {
         rule.evaluate([x]).map(|[v]| v)
@@ -235,16 +245,15 @@ impl<S: RealScalar> Real<S> for S {
     fn azmul(self, other: Self) -> Self {
         azmul(self, other)
     }
-
-    fn combine(arguments: &[Self], value: S, partials: &[S]) -> Result<Self, SciOxideError> {
-        crate::support::check_len(partials.len(), arguments.len())?;
-        Ok(value)
-    }
 }
 
 impl<S: RealScalar> BaseReal<S> for S {
     #[inline(always)]
     fn from_fn(mut value: impl FnMut(usize) -> S) -> Self {
+        value(0)
+    }
+    #[inline(always)]
+    fn try_from_fn<E>(mut value: impl FnMut(usize) -> Result<S, E>) -> Result<Self, E> {
         value(0)
     }
     #[inline(always)]
