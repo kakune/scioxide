@@ -651,6 +651,18 @@ pub(super) fn xlog1py<S: RealScalar, V: Real<S>, const N: usize>(x: &[V; N], y: 
     times_logarithm(x, y, &ln_1p(y), x0.xlog1py(y0), partials)
 }
 
+/// Only the derivatives need the two logarithm series.
+pub(super) fn ln_ratio<S: RealScalar, V: Real<S>, const N: usize>(
+    a: &[V; N],
+    b: &[V; N],
+) -> [V; N] {
+    let value = a[0].ln_ratio(b[0]);
+    let (l, r) = rules::ln_ratio_partials(a[0], b[0], value);
+    let left = logarithm(a, value, l, a[0], S::ONE);
+    let right = logarithm(b, V::zero(), -r, b[0], S::ONE);
+    core::array::from_fn(|i| if i == 0 { value } else { left[i] - right[i] })
+}
+
 /// `log_b x = ln x / ln b` as a quotient of logarithm series.
 pub(super) fn log<S: RealScalar, V: Real<S>, const N: usize>(x: &[V; N], b: &[V; N]) -> [V; N] {
     let (x0, b0) = (x[0], b[0]);

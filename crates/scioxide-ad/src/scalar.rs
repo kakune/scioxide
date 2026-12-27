@@ -106,6 +106,7 @@ impl<S: RealScalar> Real<S> for S {
     type Mask = bool;
     const LANES: usize = 1;
     const LEVEL: usize = 0;
+    const ORDER: usize = 0;
 
     #[inline(always)]
     fn constant(value: S) -> Self {
@@ -163,9 +164,14 @@ impl<S: RealScalar> Real<S> for S {
         NumericScalar::abs(self)
     }
 
+    #[inline]
+    fn exprel(self) -> Self {
+        backend::real_exprel(self).unwrap_or(S::NAN)
+    }
+
     stable_unary!(
         softplus => Softplus, sigmoid => Sigmoid, log_sigmoid => LogSigmoid, logit => Logit,
-        exprel => Exprel, cosm1 => Cosm1, sinc => Sinc, sincpi => Sincpi, sin_pi => SinPi,
+        cosm1 => Cosm1, sinc => Sinc, sincpi => Sincpi, sin_pi => SinPi,
         cos_pi => CosPi, tan_pi => TanPi, sin_degrees => SinDegrees, cos_degrees => CosDegrees,
         tan_degrees => TanDegrees
     );
@@ -193,6 +199,19 @@ impl<S: RealScalar> Real<S> for S {
     #[inline(always)]
     fn log(self, other: Self) -> Self {
         RealScalar::log(self, other)
+    }
+
+    #[inline]
+    fn phi_function(self, k: usize) -> Self {
+        if k == 0 {
+            RealScalar::exp(self)
+        } else {
+            scioxide_core::phi_function(k, self).unwrap_or(S::NAN)
+        }
+    }
+    #[inline]
+    fn ln_ratio(self, other: Self) -> Self {
+        scioxide_core::ln_ratio(self, other).unwrap_or(S::NAN)
     }
 
     stable_binary!(

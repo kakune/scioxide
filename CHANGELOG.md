@@ -14,6 +14,7 @@ Breaking changes increment the minor version before 1.0; compatible additions an
   The copula computes first and second partials directly in the marginal probabilities.
 - `scioxide-random` and `scioxide-stats` use the shared normal interval calculations for the studentized range, Dunnett comparisons and Gaussian KDE integration.
 - `scioxide-core` adds real and complex scalar φ-functions through order six, batched real derivatives and a stable real logarithm of a ratio.
+- `scioxide-ad` differentiates φ-functions and logarithmic ratios and exposes the total derivative order as `Real::ORDER`.
 
 ## [0.1.0]
 

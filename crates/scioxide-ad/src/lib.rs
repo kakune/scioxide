@@ -79,7 +79,7 @@
 //! base comparisons. The fourteen stable transforms (`softplus` … `tan_degrees`)
 //! take their value from the `scioxide_core` kernels (NaN on a kernel error) and
 //! their first and second derivatives from formulas evaluated in `f64`. The binary
-//! `logaddexp`, `xlogy`, `xlog1py` and `powm1` take their value from kernels too,
+//! [`Real::ln_ratio`], `logaddexp`, `xlogy`, `xlog1py` and `powm1` take their value from kernels too,
 //! so a kernel error is NaN where IEEE arithmetic would give a limit:
 //! `powm1(0, y < 0)`, `powm1(∞, 0)` and `logaddexp(∞, ∞)` are NaN. `Sum` of a
 //! number type starts from `−0`, as `f64`'s does, so an empty `Iterator::sum` is
@@ -87,7 +87,8 @@
 //! empty input. `Jet`
 //! computes coefficients by Taylor recurrences in `V` arithmetic; `atan2` and
 //! `combine` retain coefficients through `c₁`, and `exprel`, `sinc`, `sincpi` and
-//! `map_scalar` through `c₂`; coefficients above those orders are NaN; [`implicit_solution_into`] builds its
+//! [`Real::phi_function`] (positive orders), `map_scalar` through
+//! `c₂`. Coefficients above those orders are NaN. [`implicit_solution_into`] builds its
 //! result with `combine` too.
 //!
 //! **Products.** [`Real::azmul`] is the absolute-zero product: `a·b`, except that

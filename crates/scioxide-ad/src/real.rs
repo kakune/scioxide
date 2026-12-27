@@ -126,6 +126,9 @@ macro_rules! binary_functions {
             max,
             /// Returns `log_b x` with `self = x` and `other = b`.
             log,
+            /// Returns `ln(self/other)` for positive finite operands, NaN otherwise.
+            /// Uses [`scioxide_core::ln_ratio`] and partials `1/self` and `−1/other`.
+            ln_ratio,
             /// Returns `ln(eˣ + eʸ)`, computed without overflow.
             logaddexp,
             /// Returns `x·ln y`, with `0·ln y = 0` for every finite `y` (NaN for an
@@ -239,6 +242,11 @@ pub trait Real<S: RealScalar = f64>:
     const LANES: usize;
     /// The number of derivative levels above `Base`.
     const LEVEL: usize;
+    /// Total derivative order represented by this type. Scalars and lanes
+    /// contribute zero, each dual, multidual or tape variable adds one, and
+    /// a jet with `N` coefficients adds `N − 1`. For example,
+    /// `Jet<f64, 4>` has [`LEVEL`](Self::LEVEL) one and order three.
+    const ORDER: usize;
 
     /// Returns the undifferentiated value `value` in every lane.
     #[must_use]
@@ -358,6 +366,37 @@ pub trait Real<S: RealScalar = f64>:
     #[must_use]
     fn normal_quantile(self) -> Self {
         Self::map_rule(sealed::Token(()), self, &mut Normal::Quantile)
+    }
+
+    /// Evaluates [`scioxide_core::phi_function`] of order `k = 0…6` in each lane.
+    ///
+    /// Order zero uses [`Real::exp`]. Positive orders support total derivative
+    /// order two as in [`Real::map_scalar`]. Kernel errors give NaN.
+    /// For positive orders, [`scioxide_core::backend::real_phi_batch`] computes
+    /// only the rows needed by [`Self::ORDER`], up to the second derivative.
+    /// Packs of small arguments share a Horner loop. Other packs use scalar
+    /// kernels per lane, which can cost more in tight loops.
+    ///
+    /// ```
+    /// use scioxide_ad::{Dual, Real};
+    /// let y = Dual::variable(0.0_f64).phi_function(2);
+    /// assert_eq!(y.value(), 0.5);
+    /// assert_eq!(y.derivative(), 1.0 / 6.0);
+    /// ```
+    #[must_use]
+    #[inline]
+    fn phi_function(self, k: usize) -> Self {
+        if k == 0 {
+            return self.exp();
+        }
+        Self::map_rule(
+            sealed::Token(()),
+            self,
+            &mut crate::stable::Phi {
+                k,
+                order: Self::ORDER,
+            },
+        )
     }
 
     /// Returns `xⁿ` for an integer exponent.

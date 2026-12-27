@@ -523,6 +523,7 @@ impl<S: RealScalar, V: TapeValue<Scalar = S>> Real<S> for Var<'_, V> {
     type Mask = V::Mask;
     const LANES: usize = V::LANES;
     const LEVEL: usize = V::LEVEL + 1;
+    const ORDER: usize = V::ORDER + 1;
 
     #[inline(always)]
     fn constant(value: S) -> Self {

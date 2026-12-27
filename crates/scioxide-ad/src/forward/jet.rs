@@ -49,9 +49,9 @@ use crate::real::sealed::{self, Token};
 /// exponent a zero base gives NaN above `c₁`. For a nested `V` these zero-base
 /// cases need every component of `x₀` and `y₀` to be zero or constant; otherwise a
 /// coefficient can be NaN. `atan2` and [`Real::combine`] are
-/// exact to first order and `exprel`, `sinc`, `sincpi`, [`Real::map_scalar`]
-/// and the unary [normal probability rules](crate#normal-probabilities) to
-/// second order. Higher coefficients are NaN.
+/// exact to first order and `exprel`, `sinc`, `sincpi`, [`Real::phi_function`] for
+/// positive orders, [`Real::map_scalar`] and the unary [normal probability rules](crate#normal-probabilities)
+/// to second order. Higher coefficients are NaN.
 ///
 /// # Accuracy
 ///
@@ -349,7 +349,7 @@ macro_rules! jet_unary_methods {
 
 macro_rules! jet_unary_method {
     (exprel, $x:ident) => {
-        crate::rules::stable($x, crate::stable::Stable::Exprel)
+        $x.phi_function(1)
     };
     (sinc, $x:ident) => {
         crate::rules::stable($x, crate::stable::Stable::Sinc)
@@ -442,6 +442,7 @@ impl<S: RealScalar, V: Real<S>, const N: usize> Real<S> for Jet<V, N> {
     type Mask = V::Mask;
     const LANES: usize = V::LANES;
     const LEVEL: usize = V::LEVEL + 1;
+    const ORDER: usize = V::ORDER + (N - 1);
 
     #[inline(always)]
     fn constant(value: S) -> Self {
@@ -527,6 +528,10 @@ impl<S: RealScalar, V: Real<S>, const N: usize> Real<S> for Jet<V, N> {
     #[inline]
     fn log(self, other: Self) -> Self {
         Self::new(series::log(&self.coefficients, &other.coefficients))
+    }
+    #[inline]
+    fn ln_ratio(self, other: Self) -> Self {
+        Self::new(series::ln_ratio(&self.coefficients, &other.coefficients))
     }
     #[inline]
     fn logaddexp(self, other: Self) -> Self {

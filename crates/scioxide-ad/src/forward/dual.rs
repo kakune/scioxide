@@ -304,6 +304,7 @@ impl<S: RealScalar, V: Real<S>> Real<S> for Dual<V> {
     type Mask = V::Mask;
     const LANES: usize = V::LANES;
     const LEVEL: usize = V::LEVEL + 1;
+    const ORDER: usize = V::ORDER + 1;
 
     #[inline(always)]
     fn constant(value: S) -> Self {

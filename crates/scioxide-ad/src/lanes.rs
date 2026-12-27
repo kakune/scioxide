@@ -359,6 +359,7 @@ impl<S: RealScalar, const W: usize> Real<S> for Lanes<S, W> {
     type Mask = LaneMask<W>;
     const LANES: usize = W;
     const LEVEL: usize = 0;
+    const ORDER: usize = 0;
 
     #[inline(always)]
     fn constant(value: S) -> Self {
@@ -488,7 +489,7 @@ impl<S: RealScalar, const W: usize> Real<S> for Lanes<S, W> {
     }
 
     lanewise_binary!(
-        hypot, atan2, min, max, log, logaddexp, xlogy, xlog1py, powm1
+        hypot, atan2, min, max, log, ln_ratio, logaddexp, xlogy, xlog1py, powm1
     );
 
     #[inline(always)]

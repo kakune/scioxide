@@ -187,6 +187,31 @@ pub(crate) fn ln<S: RealScalar, R: Chain<S>>(x: R) -> R {
     unary(x, p.ln(), || ln_partial(p), Absolute, Nonlinear)
 }
 
+/// Partials of ln(a/b). A failed value invalidates both partials in that lane.
+#[inline]
+pub(crate) fn ln_ratio_partials<S: RealScalar, V: Real<S>>(a: V, b: V, value: V) -> (V, V) {
+    let valid = value.ge(value);
+    let nan = V::constant(S::NAN);
+    (
+        V::select(valid, a.recip(), nan),
+        V::select(valid, -b.recip(), nan),
+    )
+}
+
+#[inline]
+pub(crate) fn ln_ratio<S: RealScalar, R: Chain<S>>(a: R, b: R) -> R {
+    let (x, y) = (a.primal(), b.primal());
+    let value = x.ln_ratio(y);
+    binary(
+        a,
+        b,
+        value,
+        || ln_ratio_partials(x, y, value),
+        Absolute,
+        Nonlinear,
+    )
+}
+
 /// `d ln(1 + x)/dx = 1/(1 + x)`.
 #[inline(always)]
 pub(crate) fn ln_1p_partial<S: RealScalar, V: Real<S>>(p: V) -> V {
