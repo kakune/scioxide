@@ -63,7 +63,8 @@
 //! - Structured operations, valid for every number type: [`dot`], [`gemv_into`],
 //!   [`gemm_into`], [`solve_into`], [`cholesky_into`], [`qr_into`],
 //!   [`least_squares_into`], [`logsumexp`], [`softmax_into`], [`log_softmax_into`],
-//!   [`implicit_solution_into`] and [`checkpointed_loop`].
+//!   [`implicit_solution_into`], [`differentiate_root`], [`differentiate_solution_into`]
+//!   and [`checkpointed_loop`].
 //! - Reductions: [`min_of`], [`max_of`], [`RealSum`] and [`Lanes::sum_lanes`].
 //! - Caller rules through
 //!   [`ExternalRule`], [`Real::map_scalar`], [`Real::map_scalars`],
@@ -92,7 +93,8 @@
 //! `combine` retain coefficients through `c₁`, and `exprel`, `sinc`, `sincpi` and
 //! [`Real::phi_function`] (positive orders), `map_scalar` and `map_scalars` through
 //! `c₂`. Coefficients above those orders are NaN. [`implicit_solution_into`] builds its
-//! result with `combine` too.
+//! result with `combine` too. [`differentiate_solution_into`] uses a supplied
+//! Jacobian and supports all orders of the residual.
 //!
 //! **Products.** [`Real::azmul`] is the absolute-zero product: `a·b`, except that
 //! an exactly zero operand gives `+0`. Tape sweeps use it for every update, and
@@ -331,7 +333,7 @@ pub use reverse::{
 };
 pub use second_order::SecondOrder;
 pub use structured::{
-    LoopBody, Residual, checkpointed_loop, cholesky_into, dot, gemm_into, gemv_into,
-    implicit_solution_into, least_squares_into, log_softmax_into, logsumexp, qr_into, softmax_into,
-    solve_into,
+    LoopBody, Residual, checkpointed_loop, cholesky_into, differentiate_root,
+    differentiate_solution_into, dot, gemm_into, gemv_into, implicit_solution_into,
+    least_squares_into, log_softmax_into, logsumexp, qr_into, softmax_into, solve_into,
 };

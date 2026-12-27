@@ -20,6 +20,7 @@ Breaking changes increment the minor version before 1.0; compatible additions an
 - **Breaking change for 0.2.0** — `Real::try_map_scalar<E>` now accepts caller-defined errors and stops at the first failing lane.
   If a closure only returns `Ok` and the surrounding code leaves the error type unspecified, use `Ok::<_, SciOxideError>([value, first, second])` or call `map_scalar`.
 - `scioxide-ad` accepts multivariate second-order rules evaluated per lane or supplied as base values.
+- `scioxide-ad` adds fallible lane construction and implicit differentiation from a verified root and slope or a solution and Jacobian.
 
 ## [0.1.0]
 

@@ -112,6 +112,16 @@ pub trait MaskLanes {
 
 /// Per-type rules of [`dot`](crate::dot) and [`solve_into`](crate::solve_into).
 pub trait Linear<S: RealScalar>: Sized {
+    /// Divides each coefficient by a fixed pivot. A reciprocal may overflow
+    /// even when every quotient is finite.
+    #[inline]
+    fn div_passive(self, _: Token, pivot: Self::Base) -> Self
+    where
+        Self: crate::Real<S>,
+    {
+        self / Self::passive(pivot)
+    }
+
     /// Returns `Σₖ aₖ·bₖ` over `pairs`, in order; one statement on a tape.
     fn dot<I: Iterator<Item = (Self, Self)> + Clone>(token: Token, pairs: I) -> Self
     where

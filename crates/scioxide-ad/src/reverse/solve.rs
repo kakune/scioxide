@@ -8,10 +8,10 @@ use super::call::{Call, Rule};
 use super::recorder::{MIXED, Recorder};
 use super::word;
 use super::{TapeValue, Var};
-use crate::Real;
 use crate::real::sealed::{Linear, Token};
-use crate::rules::Class;
+use crate::rules::{Chain, Class, Product};
 use crate::structured::Factor;
+use crate::{BaseReal, Real};
 
 /// The common recorder of the active values, or `Err(())` for two recorders.
 pub(crate) fn common<'t, V: TapeValue>(
@@ -44,6 +44,20 @@ fn values<V: TapeValue>(vars: &[Var<'_, V>]) -> Result<Vec<V>, SciOxideError> {
 }
 
 impl<S: RealScalar, V: TapeValue<Scalar = S>> Linear<S> for Var<'_, V> {
+    #[inline]
+    fn div_passive(self, token: Token, pivot: <Self as Real<S>>::Base) -> Self {
+        if V::LANES == 1 {
+            return self / pivot.lane(0).unwrap_or(S::NAN);
+        }
+        let value = self.value().div_passive(token, pivot);
+        self.unary(
+            value,
+            V::passive(pivot.recip()),
+            Product::Absolute,
+            Class::Linear,
+        )
+    }
+
     fn dot<I: Iterator<Item = (Self, Self)> + Clone>(_: Token, pairs: I) -> Self {
         if pairs.clone().next().is_none() {
             return Var::constant(S::ZERO);

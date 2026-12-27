@@ -30,6 +30,8 @@ assert!((reverse.as_slice()[0] - expected).abs() < 1e-15);
 - Reduce iterators with `min_of`, `max_of` and `RealSum`, or sum a lane pack with `Lanes::sum_lanes`.
 - Use `Real::map_scalars` or `Real::try_map_scalars` with `SecondOrder` for a supplied value, gradient and Hessian.
   Use `Real::from_second_order` for precomputed derivatives and `SecondOrder::try_from_lanes` for lane-specific rules.
+- Use `differentiate_root` with a verified scalar root and its slope or `differentiate_solution_into` with a solution and its Jacobian.
+  Construct lane values with `BaseReal::try_from_fn` for fallible solvers.
 - Structured operations: `solve_into`, `cholesky_into`, `qr_into`, `least_squares_into`, `logsumexp`, `softmax_into`, `implicit_solution_into`, `checkpointed_loop`, `ExternalRule`, `ComplexElementary`.
 
 Lanes vectorize for the target features of the build: compile with `-C target-cpu=native` (or `x86-64-v3`) for AVX2.
