@@ -56,17 +56,24 @@ If the second execution still exceeds expanded capacity, the transform returns `
 If the function returns `Err` during the first execution that exceeds capacity, the error propagates unchanged without executing the function again.
 A smaller second recording is not detected; do not pass functions whose recordings depend on changing state such as execution counts, time or a random sequence advancing on each call.
 
-Tapes do not shrink.
-Each storage area grows to exactly the maximum size required by prior recordings, and smaller recordings fit without changes.
-Consequently, a tape grown several times for different recording sizes retains the same byte count as a new tape recording only the largest of those recordings (verified in the next cell).
-Transforms on a tape that has recorded the same function do not allocate.
-Exceptions are structured operations allocating workspace (`solve_into`, `cholesky_into`, `qr_into`, `least_squares_into`, `implicit_solution_into`, `checkpointed_loop`), `Var::external` allocating evaluation workspace (on the first recording for differentiated inputs, on every call for passive inputs), and `Linearization::jacobian_into` allocating one matrix of workspace on its first call.
+Recording columns keep their capacity across transforms.
+Each column grows to the largest size it has needed, so a shorter recording can reuse the same allocation.
+The next cell compares a tape grown in several steps with one that records only the largest function.
+Reusing the same recording and product sizes avoids further growth of these buffers.
+Structured operations can require temporary storage, and `Var::external` allocates evaluation scratch on the first recording and for passive inputs.
+Block VJPs and dense Jacobians also need room for adjoints, call scratch and staged results.
 
 Tape size has two limits.
 The `with_byte_limit` limit applies to retained bytes returned by `reserved_bytes()`.
-Whenever a tape grows storage (recording storage, variable storage, second-derivative seeds or intermediate `jacobian_into` results), it compares the resulting byte count to the limit; exceeding it returns `ResourceLimit` for quantity `tape_bytes` without growing.
-A tape denied growth retains its previous storage, so `reserved_bytes()` after the transform does not exceed the limit.
-The exception is when a function pushes more outputs into the output vector than the tape preallocated, causing the vector to grow itself.
+For $w$ words, recording `scratch()` of $s$ values, block width $K$, $r$ rows and $n$ inputs, reverse product storage takes $Kw + (K + 1)s + rn$ values of type `V`.
+The maximum width `AdjointWorkspace::<V>::ROWS` is 8 for `f64`, 4 for `Lanes<f64, 4>` and 2 for `Dual<Lanes<f64, 4>>`.
+`vjp_block_into` can reduce the width to one row, but all $rn$ result entries must fit at once.
+Loops additionally retain snapshots, control storage and an inner tape for one step.
+The tape uses the largest loop input count to budget for step results, so even the first product can share replay across rows.
+If a step needs more space than remains, the product can restart with narrower blocks before publishing any rows.
+Before refusing growth, the tape can release cached adjoints, call scratch, staged results and replay storage while retaining its recording columns.
+If the required buffers still exceed the limit, the operation returns `ResourceLimit` for `tape_bytes`.
+A function can exceed the limit by pushing more outputs than the tape reserved, causing the output vector to grow.
 Even without a byte limit, word count is limited to $2^{28} = 268{,}435{,}456$ words; exceeding this returns `ResourceLimit` for quantity `tape_words`.
 Byte-count overflow in `usize` returns `SizeOverflow`; allocation failure while growing storage returns `AllocationFailure`.
 In every case the tape remains valid and usable for the next transform.
@@ -90,7 +97,8 @@ Requirements consist of six counts, readable through accessors with the same nam
 It returns `ResourceLimit` if the resulting byte count exceeds the byte limit or word count exceeds $2^{28}$, and `AllocationFailure` on allocation failure; the tape remains usable after failure.
 `Tape::check(&requirements)` does not allocate; it returns `Capacity::Sufficient` if retained capacity suffices and `Capacity::NeedsGrowth` if growth is required.
 After a completed recording, `check(&tape.requirements())` returns `Sufficient`.
-`check` also returns `ResourceLimit` if growing to the requirements would exceed the byte limit.
+`check` allows for releasing cached product storage but leaves all buffers intact.
+It returns `ResourceLimit` if even that smaller reservation would exceed the limit.
 `Tape::reserved_bytes()` returns the tape's current retained byte count.
 
 Copy requirements from a tape after recording, or derive them by counting the recording rules.
@@ -333,7 +341,7 @@ On 64-bit native platforms, the default figures are 4,036 B and 8,196 B.
 `Tape::report()` returns the last transform's report `TapeReport`.
 
 - `words()` is the last recording's word count, indicating memory use and the cost of one sweep.
-- `reserved_bytes()` is the byte count retained when the transform finished recording.
+- `reserved_bytes()` reports the retained bytes after recording or after the most recent tape-backed block product.
 - `kinks()` counts active arguments at kinks in the last recording, once per operation and lane ([Handling kinks and nonfinite values](../nonsmooth-and-nonfinite-policies/)).
 - `recorded_twice()` reports whether the function recorded twice to grow the tape.
 
@@ -364,7 +372,7 @@ Failed transforms leave outputs such as `gradient` unchanged.
 The tape remains usable after failure, and the next transform records normally.
 Transforms (such as `gradient_into` and `linearize`) check stop requests once at the API boundary; reverse and tangent sweeps check with `context.check()` before and after each sweep and every 1,024 traversed words (including argument words in multi-argument and call statements; [Reverse mode and tapes](../reverse-mode-and-replay/)).
 A transform stopped at the API boundary does not execute the function.
-`Linearization` products (`vjp_into`, `jvp_into`, `jacobian_into`, `sparse_jacobian_into`) also check at the API boundary and before each sweep; even products with fewer than 1,024 words and `jacobian_into` repeating sweeps per row or column observe stop requests before the next sweep.
+Products check for stop requests on entry and before each sweep, including between blocks and columns on short recordings.
 See [Error classification and detail views](../../../scioxide-core/algorithms/errors-and-diagnostic-views/) for general guidance on reading `kind()` and `view()`.
 
 Two cells examine error classification: settings, and recording and stopping procedures.
@@ -705,13 +713,17 @@ Even at $n = 2$, with a 10-word recording, rows 3 and 4 stop at the API boundary
 
 `Tape` implements `Send` and `Sync` and can move to another thread.
 Transforms take `&mut self`, so only one thread can use a tape at a time.
-For parallel differentiation, give each thread its own tape and call `try_reserve` with identical requirements if needed.
+Use separate tapes to record different points concurrently.
 `Var` is neither `Send` nor `Sync`; the recorded function executes on the thread calling the transform.
 The recorder is constructed on the transform's stack; there is no thread-local or global state outside the tape.
 
 The `Linearization<'a, V>` returned by `linearize` mutably borrows the tape.
 While a linearization lives, no other transform can use that tape; release it (leave its scope) before recording another function.
-Products of one linearization (`vjp_into`, `jvp_into`, `jacobian_into`) also take `&mut self` and use the same recording sequentially.
+Products using tape storage take `&mut self` and run sequentially.
+[`vjp_block_with`](oxref:ad-block-vjp) takes `&self`, so each thread can supply its own `AdjointWorkspace` and share a recording that includes loops.
+The tape byte limit does not cover these workspaces.
+Reuse one per worker to avoid allocating and clearing large buffers for every product.
+`workspace.reserved_bytes()` includes all nested replay storage, which helps estimate the memory cost of adding a worker.
 For parallel gradients of sums or means of many independent items, `BatchPlan` from [Batch evaluation of many items](../batches/) is preferable to splitting tapes manually.
 
 ## Summary
@@ -721,7 +733,7 @@ Insufficient-capacity recordings are counted, the tape grows and the function ru
 Reuse tapes for differentiation at many points; before allocation-free regions or loops with growing recordings, call `try_reserve` with the largest recording's requirements (from `requirements()` or recording rules).
 If `TapeReport::recorded_twice()` becomes true inside a loop, the recording grew and allocation occurred.
 Failed transforms leave outputs unchanged and the tape usable; inspect the cause with `kind()` and `view()`, then retry on the same tape.
-Give each thread its own tape and finish using `Linearization` before recording the next function.
+Give each thread its own workspace when sharing a recording and release the linearization before the next recording.
 
 ## Further reading
 

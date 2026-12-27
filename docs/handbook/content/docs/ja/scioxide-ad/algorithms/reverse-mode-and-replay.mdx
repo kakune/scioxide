@@ -142,6 +142,8 @@ lane の型の `gather` は、表の要素に微分対象の値があれば、la
 逆走査は記録の末尾から先頭へワードをたどる 1 つのループである。
 文ごとに、その文の随伴を取り出して 0 に戻し、各引数の偏導関数を掛けて引数の随伴に加える。
 入力のワードは飛ばすので、走査が終わると入力の随伴に勾配が残る。
+幅 $K$ のブロックでは各ワードに $K$ 個の随伴を並べ、偏導関数を 1 回読み出して全行を更新する。
+各行の寄与を加える順序と、ゼロを含む積の扱いは 1 行ずつの走査と同じである。
 前進走査は同じ記録を先頭から末尾へたどり、各文の接ベクトルを書く。
 どちらの走査もワードを 1 つずつたどり（多引数の文と呼び出し文は、前後と引数のワードをまとめて処理する）、走査の前と後、およびたどったワードが 1,024 ワードに達するごとに `context.check()` で取り消しと期限を確かめ、停止が要求されていれば `ExecutionStopped` を返す。
 多引数の文と呼び出し文の引数のワードも、このワードの数に含め、1 つの文の中でも引数 1,024 個ごとに確かめる。
@@ -388,23 +390,107 @@ $n = 200$ ではワード数が 1,792 に増えるが逆走査は 1 回のまま
 
 - `inputs()` と `outputs()` は入力の数 $n$ と出力の数 $m$、`values()` は出力の値 $F(\mathbf{x})$ を返す。
 - `vjp_into(cotangent, out, context)` は逆走査 1 回で $\mathbf{J}^\mathsf{T}\mathbf{w}$（入力ごとに 1 成分）を `out` に書く。
+- `vjp_block_into(count, cotangents, out, context)` は行優先の $r \times m$ 行列 $C$ を受け取り、行優先の $r \times n$ 行列 $CJ$ を書く。
+  $r$ は `count` で、各行が 1 回の VJP に対応する。
+- `vjp_block_with(count, cotangents, out, workspace, context)` は同じ積を `&self` で求める。
+  スレッドごとに `AdjointWorkspace::new()` で作業域を作れば、記録を共有できる。
 - `jvp_into(direction, out, context)` は前進走査 1 回で $\mathbf{J}\dot{\mathbf{x}}$（出力ごとに 1 成分）を `out` に書く。
   前進の規則（pushforward）を持たない `ExternalRule` の呼び出しを記録していると、`CapabilityUnavailable` を返す。
 - `jacobian_into(out, context)` は密なヤコビ行列を行優先（出力 × 入力）で `out` に書く。
 
-各積は記録全体を 1 回か、`jacobian_into` では複数回たどる。
-テープで一度使った後の積は確保をせず、`jacobian_into` だけが最初の呼び出しで行列 1 枚分の作業域を確保する。
+ブロック幅は行数、値の型の大きさ、利用できるメモリで決まる。
+余接ベクトルが多いときは、最大幅 `AdjointWorkspace::<V>::ROWS` の倍数で行を区切って呼び出すと、走査の回数を増やさずに結果の一時領域を抑えられる。
+結果は呼び出しごとに確定し、後の呼び出しが失敗してもそれまでの結果は残る。
+最後のブロックは残りの行だけを返し、0 行なら規則を呼ばない。
+全行の結果を一時保存するため、途中のブロックで失敗しても出力は変わらない。
+サイズの桁あふれは `SizeOverflow`、テープの上限超過は `ResourceLimit`、確保失敗は `AllocationFailure` になる。
+作業域は必要に応じて拡張して再利用する（[テープの容量](../tape-lifecycle/)）。
 長さの合わない引数は `DimensionMismatch`、`NonFinitePolicy::Error` のもとでの非有限な結果は `NonFinite`（発生源 `Output`）、停止の要求は `ExecutionStopped` になり、失敗した積は出力を変えない。
 行列を作らない作用素 `JacobianOperator` は[二階微分とヘッセ行列の作用素](../second-order-derivatives/)、構造パターンと疎なヤコビ行列は[構造パターンと疎な微分の復元](../sparse-derivatives/)で扱う。
+
+$F(x)=(x_1 x_2, x_1+x_2)$ を $(2,3)$ で線形化し、3 行の余接ベクトルをまとめて伝播する。
+ヤコビ行列の第 1 行は $(3,2)$、第 2 行は $(1,1)$ なので、余接ベクトル $(2,-1)$ に対する結果は $(5,3)$ になる。
+2 つ目の表には、1 回の走査で処理できる最大行数と、積を求めた後に呼び出し側の作業域が保持するバイト数を示す。
+
+```rust
+//| id: ad-block-vjp
+//| ref: ad-block-vjp
+//| title: "同じ記録から 3 行の VJP を求める"
+//| run: reactive
+//| crates: [scioxide-ad, scioxide-core]
+//| tests:
+//|   - case: default
+//|     expect:
+//|       - {"artifact":"products","path":"/rows/0/2","equals":3}
+//|       - {"artifact":"products","path":"/rows/1/2","equals":5}
+//|       - {"artifact":"products","path":"/rows/1/3","equals":3}
+//|       - {"artifact":"products","path":"/rows/2/3","equals":0}
+//|       - {"artifact":"workspace","path":"/rows/0/0","equals":8}
+//|       - {"artifact":"workspace","path":"/rows/0/1","equals":208}
+use scioxide_ad::{AdjointWorkspace, Tape};
+use scioxide_core::ExecutionContext;
+
+let cx = ExecutionContext::sequential();
+let mut tape = Tape::<f64>::default();
+let mut linear = tape
+    .linearize(
+        |x, y| {
+            y.extend([x[0] * x[1], x[0] + x[1]]);
+            Ok(())
+        },
+        &[2.0, 3.0],
+        cx,
+    )
+    .map_err(|e| e.to_string())?;
+let seeds = [1.0, 0.0, 2.0, -1.0, 0.0, 0.0];
+let mut result = [0.0; 6];
+linear
+    .vjp_block_into(3, &seeds, &mut result, cx)
+    .map_err(|e| e.to_string())?;
+let mut work = AdjointWorkspace::new();
+let mut shared = [0.0; 6];
+linear
+    .vjp_block_with(3, &seeds, &mut shared, &mut work, cx)
+    .map_err(|e| e.to_string())?;
+if result != shared {
+    return Err("2 つの作業域の結果が異なります".to_string());
+}
+let rows: Vec<_> = seeds
+    .chunks_exact(2)
+    .zip(result.chunks_exact(2))
+    .map(|(c, g)| [c[0], c[1], g[0], g[1]])
+    .collect();
+let columns = serde_json::json!([
+    { "key": "0", "label": "c₁" },
+    { "key": "1", "label": "c₂" },
+    { "key": "2", "label": "(cJ)₁" },
+    { "key": "3", "label": "(cJ)₂" }
+]);
+emit_table_with_columns!(columns, rows, metadata = serde_json::json!({ "id": "products" }));
+let storage = serde_json::json!([
+    { "key": "0", "label": "1 回の走査の最大行数", "type": "integer" },
+    { "key": "1", "label": "保持バイト数 [B]", "type": "integer" }
+]);
+emit_table_with_columns!(
+    storage,
+    [(AdjointWorkspace::<f64>::ROWS, work.reserved_bytes())],
+    metadata = serde_json::json!({ "id": "workspace" })
+);
+```
+
+この記録は 5 ワードで、3 行の積には幅 4 のブロックを使う。
+結果の一時領域 6 個を合わせると、作業域は $(4 \times 5 + 6) \times 8 = 208$ バイトになる。
 
 ### ヤコビ行列を組む向き
 
 `jacobian_into` は、テープの設定 `TapeOptions::with_jacobian_mode` で選んだ `JacobianMode` に従って走査を繰り返す。
 `Forward` は入力ごとに単位ベクトルをシードにした前進走査を $n$ 回行い、列を 1 本ずつ埋める。
-`Reverse` は出力ごとに逆走査を $m$ 回行い、行を 1 本ずつ埋める。
-既定の `Auto` は $m < n$ なら逆走査、$m \ge n$ なら前進走査を選ぶ。
-1 回の走査の計算コストはどちらの向きも記録の長さに比例するので、走査の回数 $\min(m, n)$ が少ない向きが有利になる。
-前進の規則を持たない `ExternalRule` を含む記録で $m \ge n$ のときは、`Reverse` を指定すればヤコビ行列を組める。
+`Reverse` は単位行列を作らず、出力に直接シードを置き、最大 $K$ 行を 1 回の逆走査で求める。
+既定の `Auto` は逆走査を $\lceil m/K \rceil$ 回、前進走査を $n$ 回と見積もり、逆走査の方が少ないときだけ逆走査を選ぶ。
+見積もりには最大幅 `AdjointWorkspace::<V>::ROWS` を $K$ として使う。
+バイト上限がある場合は、外側の随伴が収まってもループの再生で 1 行ずつになることがあるため、向きを決めるときだけ $K = 1$ とする。
+逆走査を選んだ後は、上限の範囲で複数の行をまとめて処理する。
+前進の規則を持たない `ExternalRule` を含む場合は、`Reverse` を指定すれば引き戻しだけでヤコビ行列を組める。
 
 次のセルは $m$ 個の出力
 
@@ -415,9 +501,9 @@ $$
 のヤコビ行列 $J_{ki} = 2 s_k a_{ki}$ を、`Auto`、`Forward`、`Reverse` の 3 つのテープとワンショット呼び出しの `jacobian` で求める。
 入力は入力次元 $n$（1〜12）と出力次元 $m$（1〜12）で、点は $x_i = 1 - 0.25\,(i - 1)$ である。
 走査の回数を数えるため、$x_1$ を恒等写像の `ExternalRule` に通してから使う。
-逆走査と前進走査は記録した呼び出し文を 1 回ずつ通るので、規則の逆向きの積（pullback）と前向きの積（pushforward）が呼ばれた回数が、それぞれの走査の回数になる（規則の書き方は[外部の微分規則 ExternalRule](../external-rules/)）。
+この例では各ブロックに有効な行があるため、`pullback_block` と `pushforward` の呼び出しを数えると逆走査と前進走査の回数が分かる（[外部の微分規則](../external-rules/)）。
 表は向きの指定ごとに、選ばれた向き、逆走査と前進走査の回数、閉形式との相対差、`vjp_into` で求めた行と `jvp_into` で求めた列とのヤコビ行列の最大差を示す。
-検証するのは、`Auto` の走査の回数が $\min(m, n)$ になることと、どの向きでも閉形式と一致することである。
+`Auto` が選んだ向きと、各モードの結果が閉形式に一致することを確かめる。
 
 ```rust
 //| id: ad-linearization-jacobian-modes
@@ -429,30 +515,30 @@ $$
 //|   inputs: {"type":"range","label":"入力次元 n","description":"F の入力の数。","min":1,"max":12,"step":1,"value":6}
 //|   outputs: {"type":"range","label":"出力次元 m","description":"F の出力の数。","min":1,"max":12,"step":1,"value":3}
 //| cases:
-//|   - {"id":"square","label":"n = m = 4","description":"m < n が成り立たないので、Auto は前進走査を 4 回行う。","inputs":{"inputs":4,"outputs":4}}
+//|   - {"id":"square","label":"n = m = 4","description":"Auto は 1 回の逆走査で 4 行すべてを求める。","inputs":{"inputs":4,"outputs":4}}
 //|   - {"id":"tall","label":"n = 2、m = 10","description":"出力が多いので、前進走査 2 回で足りる。","inputs":{"inputs":2,"outputs":10}}
 //|   - {"id":"gradient","label":"n = 12、m = 1","description":"出力が 1 つなので、逆走査 1 回で勾配が求まる。","inputs":{"inputs":12,"outputs":1}}
 //| tests:
 //|   - case: default
 //|     expect:
-//|       - {"artifact":"modes","path":"/rows/0/2","equals":3}
+//|       - {"artifact":"modes","path":"/rows/0/2","equals":1}
 //|       - {"artifact":"modes","path":"/rows/0/3","equals":0}
 //|       - {"artifact":"modes","path":"/rows/1/3","equals":6}
-//|       - {"artifact":"modes","path":"/rows/2/2","equals":3}
-//|       - {"artifact":"modes","path":"/rows/3/2","equals":3}
+//|       - {"artifact":"modes","path":"/rows/2/2","equals":1}
+//|       - {"artifact":"modes","path":"/rows/3/2","equals":1}
 //|       - {"artifact":"modes","path":"/rows/3/3","equals":0}
 //|       - {"artifact":"modes","path":"/rows/0/4","range":{"max":1e-15}}
 //|       - {"artifact":"modes","path":"/rows/1/4","range":{"max":1e-15}}
 //|       - {"artifact":"modes","path":"/rows/2/5","equals":0}
 //|   - case: square
 //|     expect:
-//|       - {"artifact":"modes","path":"/rows/0/2","equals":0}
-//|       - {"artifact":"modes","path":"/rows/0/3","equals":4}
-//|       - {"artifact":"modes","path":"/rows/2/2","equals":4}
+//|       - {"artifact":"modes","path":"/rows/0/2","equals":1}
+//|       - {"artifact":"modes","path":"/rows/0/3","equals":0}
+//|       - {"artifact":"modes","path":"/rows/2/2","equals":1}
 //|   - case: tall
 //|     expect:
 //|       - {"artifact":"modes","path":"/rows/0/3","equals":2}
-//|       - {"artifact":"modes","path":"/rows/2/2","equals":10}
+//|       - {"artifact":"modes","path":"/rows/2/2","equals":2}
 //|       - {"artifact":"modes","path":"/rows/2/4","range":{"max":1e-15}}
 //|   - case: gradient
 //|     expect:
@@ -483,8 +569,21 @@ impl ExternalRule<f64> for SweepCounter {
         w: &[f64],
         g: &mut [f64],
     ) -> Result<(), SciOxideError> {
-        self.reverse.fetch_add(1, Ordering::Relaxed);
         g[0] += w[0];
+        Ok(())
+    }
+    fn pullback_block(
+        &self,
+        _: usize,
+        _: &[f64],
+        _: &[f64],
+        w: &[f64],
+        g: &mut [f64],
+    ) -> Result<(), SciOxideError> {
+        self.reverse.fetch_add(1, Ordering::Relaxed);
+        for (target, &seed) in g.iter_mut().zip(w) {
+            *target += seed;
+        }
         Ok(())
     }
     fn pushforward(
@@ -638,16 +737,17 @@ emit_table_with_columns!(
 );
 ```
 
-既定の $n = 6$、$m = 3$ では $m < n$ なので、`Auto` は `Reverse` と同じく逆走査を 3 回行い、`Forward` を指定したテープは前進走査を 6 回行う。
-ワンショット呼び出しの `jacobian` も既定の `Auto` で逆走査を 3 回行う。
+既定の $n = 6$、$m = 3$ では `Auto` と `Reverse` は 1 回の逆走査で 3 行を求め、`Forward` は前進走査を 6 回行う。
+ワンショットの `jacobian` も既定の `Auto` で逆走査を 1 回行う。
 どの向きでも閉形式との相対差は 0 で、`vjp_into` で求めた行と `jvp_into` で求めた列もヤコビ行列とビット単位で一致する。
 この関数では、逆走査と前進走査が同じ丸めの積を作る。
 一般には寄与を足す順序が向きによって違うので、両者は丸めの範囲で一致する。
 
-$n = m = 4$ では $m < n$ が成り立たないので、`Auto` は前進走査を 4 回行う。
-$n = 2$、$m = 10$ では前進走査 2 回で足り、`Reverse` を指定すると逆走査が 10 回になる。
+$n = m = 4$ では、`Auto` は 1 回の逆走査で 4 行すべてを求める。
+$n = 2$、$m = 10$ の場合、`Forward` は 2 列を 2 回で求め、`Reverse` は 8 行と 2 行の 2 回に分けて求める。
+見積もりが同じなので `Auto` は `Forward` を選ぶ。
 $n = 12$、$m = 1$ では逆走査 1 回で勾配が求まり、前進走査なら 12 回を要する。
-走査の回数は記録の長さを単位にしたヤコビ行列の計算コストである。
+同じ走査回数でも、1 回に処理する行数により演算量は異なる。
 
 ## ワンショット関数
 
@@ -670,7 +770,7 @@ $n = 12$、$m = 1$ では逆走査 1 回で勾配が求まり、前進走査な�
 逆走査は出力の随伴 1 から記録を逆順にたどり、使われた先の数だけ寄与を加算して随伴を求める。
 スカラー関数の勾配は逆走査 1 回で得られ、その計算コストは評価の定数倍で入力次元によらないが、記録のメモリ使用量は演算の数に比例する。
 関数は `R: Real` に対して書き、`Tape::gradient_into` か `Tape::linearize` の引数の位置にクロージャを書いて渡し、記録の大きさは `TapeReport::words` で確かめる。
-ヤコビ行列は $\min(m, n)$ 回の走査で組め、既定の `JacobianMode::Auto` は $m < n$ のとき逆走査を選ぶ。
+`JacobianMode::Auto` は走査回数の見積もりを比べ、同じなら前進走査を選ぶ。
 前進の規則を持たない独自の規則を使う記録では、`JacobianMode::Reverse` を指定する。
 多くの点で同じ関数を微分するときは、ワンショット呼び出しではなくテープを使い回し、確保と関数の 2 回目の実行を最初の変換だけにする。
 

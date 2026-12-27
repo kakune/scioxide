@@ -97,7 +97,7 @@ Forward mode propagating tangents with `Dual` needs no such recording.
 As with other number types, write reverse-mode functions once as generic functions for `R: Real` ([Number types, lanes and generic code](../number-types-and-lanes/)).
 `Tape::<V>::new(options)` creates an empty tape; transforms (tape differentiation functions such as `gradient_into` and `linearize`) execute the function with `Var<'t, V>` inputs.
 `Var` holds a value and the position of its defining statement (one tape record).
-The tape is a collection of flat vectors: 64-bit words describing statements, partial derivatives, an adjoint per word and a call table.
+The tape is a collection of flat vectors: 64-bit words describing statements, partial derivatives, adjoints grouped by word and a call table.
 Unary and binary statements use one word; word counts for multi-argument and call statements are described below.
 Transforms construct a recorder on their own stack, and `Var` operators append statements through it, using no thread-local or global state.
 
@@ -142,6 +142,8 @@ A function can be called up to twice per transform, so its recording must not ch
 A reverse sweep is one loop traversing words from the end of a recording to its beginning.
 For each statement, take its adjoint and reset it to 0, multiply by each argument's partial derivative and add to that argument's adjoint.
 Input words are skipped, leaving the gradient in input adjoints when the sweep finishes.
+For a block of width $K$, each word has $K$ adjoints and a single read of each partial serves all rows.
+Each row preserves the addition order and absolute-zero products of an individual sweep.
 A tangent sweep traverses the same recording from beginning to end and writes each statement's tangent.
 Both sweeps traverse words one by one (processing the surrounding and argument words of multi-argument and call statements together); before and after a sweep and every 1,024 traversed words, they check cancellation and deadlines with `context.check()` and return `ExecutionStopped` if stopping is requested.
 Argument words of multi-argument and call statements count toward this total, with checks every 1,024 arguments even within one statement.
@@ -388,23 +390,107 @@ Output insertion order determines the component order of $\mathbf{y} = F(\mathbf
 
 - `inputs()` and `outputs()` return input count $n$ and output count $m$; `values()` returns output values $F(\mathbf{x})$.
 - `vjp_into(cotangent, out, context)` writes $\mathbf{J}^\mathsf{T}\mathbf{w}$ (one component per input) to `out` in one reverse sweep.
+- `vjp_block_into(count, cotangents, out, context)` takes a row-major $r \times m$ matrix $C$ and writes the row-major $r \times n$ product $CJ$.
+  Here $r$ is `count` and each row gives one VJP.
+- `vjp_block_with(count, cotangents, out, workspace, context)` computes the same product through `&self`.
+  Create a separate workspace with `AdjointWorkspace::new()` for each thread sharing the recording.
 - `jvp_into(direction, out, context)` writes $\mathbf{J}\dot{\mathbf{x}}$ (one component per output) to `out` in one tangent sweep.
   It returns `CapabilityUnavailable` if the recording contains an `ExternalRule` call without a forward rule (pushforward).
 - `jacobian_into(out, context)` writes a dense Jacobian to `out` in row-major order (outputs × inputs).
 
-Each product traverses the full recording once, or several times for `jacobian_into`.
-Products allocate nothing after prior use on the tape; only `jacobian_into` allocates one matrix of workspace on its first call.
+The row count, value size and available memory determine the block width.
+For many cotangents, split the input at multiples of `AdjointWorkspace::<V>::ROWS` to bound the staged results without splitting a full sweep.
+Each call publishes its own result, so earlier calls remain visible if a later call fails.
+The final block returns only the remaining rows, and a zero-row product invokes no rules.
+Staging all rows keeps the output intact if a later block fails.
+Overflowing sizes give `SizeOverflow`, insufficient tape capacity gives `ResourceLimit` and a failed allocation gives `AllocationFailure`.
+Storage grows on demand and is reused across products ([Tape capacity](../tape-lifecycle/)).
 Length mismatches return `DimensionMismatch`; nonfinite results under `NonFinitePolicy::Error` return `NonFinite` (source `Output`); stop requests return `ExecutionStopped`; failed products leave outputs unchanged.
 [Second derivatives and Hessian operators](../second-order-derivatives/) covers matrix-free operator `JacobianOperator`; [Structural patterns and sparse derivative recovery](../sparse-derivatives/) covers structural patterns and sparse Jacobians.
+
+Linearize $F(x)=(x_1 x_2, x_1+x_2)$ at $(2,3)$ and propagate three cotangent rows together.
+The Jacobian rows are $(3,2)$ and $(1,1)$, so the cotangent $(2,-1)$ gives $(5,3)$.
+The second table reports the maximum sweep width and the storage retained by the caller’s workspace after the product.
+
+```rust
+//| id: ad-block-vjp
+//| ref: ad-block-vjp
+//| title: "Compute three VJPs from one recording"
+//| run: reactive
+//| crates: [scioxide-ad, scioxide-core]
+//| tests:
+//|   - case: default
+//|     expect:
+//|       - {"artifact":"products","path":"/rows/0/2","equals":3}
+//|       - {"artifact":"products","path":"/rows/1/2","equals":5}
+//|       - {"artifact":"products","path":"/rows/1/3","equals":3}
+//|       - {"artifact":"products","path":"/rows/2/3","equals":0}
+//|       - {"artifact":"workspace","path":"/rows/0/0","equals":8}
+//|       - {"artifact":"workspace","path":"/rows/0/1","equals":208}
+use scioxide_ad::{AdjointWorkspace, Tape};
+use scioxide_core::ExecutionContext;
+
+let cx = ExecutionContext::sequential();
+let mut tape = Tape::<f64>::default();
+let mut linear = tape
+    .linearize(
+        |x, y| {
+            y.extend([x[0] * x[1], x[0] + x[1]]);
+            Ok(())
+        },
+        &[2.0, 3.0],
+        cx,
+    )
+    .map_err(|e| e.to_string())?;
+let seeds = [1.0, 0.0, 2.0, -1.0, 0.0, 0.0];
+let mut result = [0.0; 6];
+linear
+    .vjp_block_into(3, &seeds, &mut result, cx)
+    .map_err(|e| e.to_string())?;
+let mut work = AdjointWorkspace::new();
+let mut shared = [0.0; 6];
+linear
+    .vjp_block_with(3, &seeds, &mut shared, &mut work, cx)
+    .map_err(|e| e.to_string())?;
+if result != shared {
+    return Err("The two workspaces gave different products".to_string());
+}
+let rows: Vec<_> = seeds
+    .chunks_exact(2)
+    .zip(result.chunks_exact(2))
+    .map(|(c, g)| [c[0], c[1], g[0], g[1]])
+    .collect();
+let columns = serde_json::json!([
+    { "key": "0", "label": "c₁" },
+    { "key": "1", "label": "c₂" },
+    { "key": "2", "label": "(cJ)₁" },
+    { "key": "3", "label": "(cJ)₂" }
+]);
+emit_table_with_columns!(columns, rows, metadata = serde_json::json!({ "id": "products" }));
+let storage = serde_json::json!([
+    { "key": "0", "label": "Maximum rows per sweep", "type": "integer" },
+    { "key": "1", "label": "Reserved bytes [B]", "type": "integer" }
+]);
+emit_table_with_columns!(
+    storage,
+    [(AdjointWorkspace::<f64>::ROWS, work.reserved_bytes())],
+    metadata = serde_json::json!({ "id": "workspace" })
+);
+```
+
+Three rows use a width of four for the five words of this recording.
+With six staged results, the workspace holds $(4 \times 5 + 6) \times 8 = 208$ bytes.
 
 ### Jacobian assembly direction
 
 `jacobian_into` repeats sweeps according to `JacobianMode` selected through tape option `TapeOptions::with_jacobian_mode`.
 `Forward` performs $n$ tangent sweeps, each seeded with a unit vector for one input, filling columns one at a time.
-`Reverse` performs $m$ reverse sweeps, one per output, filling rows one at a time.
-The default `Auto` selects reverse sweeps when $m < n$ and tangent sweeps when $m \ge n$.
-In either direction, one sweep costs work proportional to recording length, so the direction with fewer sweeps $\min(m, n)$ is advantageous.
-For a recording containing `ExternalRule` without a forward rule, specify `Reverse` to assemble the Jacobian when $m \ge n$.
+`Reverse` seeds outputs directly and computes up to $K$ rows in each reverse sweep without forming an identity matrix.
+The default `Auto` estimates $\lceil m/K \rceil$ reverse sweeps and $n$ tangent sweeps, choosing reverse only when its estimate is smaller.
+It uses the maximum width `AdjointWorkspace::<V>::ROWS` for $K$ unless the tape has a byte limit.
+With a limit it uses $K = 1$ for this decision, since replay can force single-row sweeps even when the outer adjoints fit.
+Once selected, reverse mode still uses the widest blocks that fit.
+When an `ExternalRule` lacks a pushforward, specify `Reverse` to ensure the Jacobian uses only pullbacks.
 
 The next cell computes the Jacobian of the following $m$ outputs:
 
@@ -415,9 +501,9 @@ $$
 The Jacobian $J_{ki} = 2 s_k a_{ki}$ is obtained with three tapes using `Auto`, `Forward` and `Reverse`, and one-shot `jacobian`.
 Inputs are input dimension $n$ (1–12) and output dimension $m$ (1–12), with point $x_i = 1 - 0.25\,(i - 1)$.
 To count sweeps, pass $x_1$ through an identity-map `ExternalRule` before use.
-Reverse and tangent sweeps each traverse the recorded call statement once, so the number of rule pullback and pushforward calls counts each type of sweep ([External derivative rules with ExternalRule](../external-rules/) explains writing rules).
+Every block here has active rows, so counting calls to `pullback_block` and `pushforward` gives the reverse and tangent sweep counts ([External rules](../external-rules/)).
 For each specified direction, the table shows the selected direction, reverse and tangent sweep counts, relative difference from the closed form, and the maximum Jacobian difference from rows obtained with `vjp_into` and columns obtained with `jvp_into`.
-Verify that `Auto` uses $\min(m, n)$ sweeps and every direction agrees with the closed form.
+Check the direction chosen by `Auto` and agreement with the closed form in every mode.
 
 ```rust
 //| id: ad-linearization-jacobian-modes
@@ -429,30 +515,30 @@ Verify that `Auto` uses $\min(m, n)$ sweeps and every direction agrees with the 
 //|   inputs: {"type":"range","label":"Input dimension n","description":"Number of inputs of F.","min":1,"max":12,"step":1,"value":6}
 //|   outputs: {"type":"range","label":"Output dimension m","description":"Number of outputs of F.","min":1,"max":12,"step":1,"value":3}
 //| cases:
-//|   - {"id":"square","label":"n = m = 4","description":"Since m < n does not hold, Auto performs 4 tangent sweeps.","inputs":{"inputs":4,"outputs":4}}
+//|   - {"id":"square","label":"n = m = 4","description":"Auto computes all four rows in one reverse sweep.","inputs":{"inputs":4,"outputs":4}}
 //|   - {"id":"tall","label":"n = 2, m = 10","description":"With many outputs, 2 tangent sweeps suffice.","inputs":{"inputs":2,"outputs":10}}
 //|   - {"id":"gradient","label":"n = 12, m = 1","description":"With one output, one reverse sweep obtains the gradient.","inputs":{"inputs":12,"outputs":1}}
 //| tests:
 //|   - case: default
 //|     expect:
-//|       - {"artifact":"modes","path":"/rows/0/2","equals":3}
+//|       - {"artifact":"modes","path":"/rows/0/2","equals":1}
 //|       - {"artifact":"modes","path":"/rows/0/3","equals":0}
 //|       - {"artifact":"modes","path":"/rows/1/3","equals":6}
-//|       - {"artifact":"modes","path":"/rows/2/2","equals":3}
-//|       - {"artifact":"modes","path":"/rows/3/2","equals":3}
+//|       - {"artifact":"modes","path":"/rows/2/2","equals":1}
+//|       - {"artifact":"modes","path":"/rows/3/2","equals":1}
 //|       - {"artifact":"modes","path":"/rows/3/3","equals":0}
 //|       - {"artifact":"modes","path":"/rows/0/4","range":{"max":1e-15}}
 //|       - {"artifact":"modes","path":"/rows/1/4","range":{"max":1e-15}}
 //|       - {"artifact":"modes","path":"/rows/2/5","equals":0}
 //|   - case: square
 //|     expect:
-//|       - {"artifact":"modes","path":"/rows/0/2","equals":0}
-//|       - {"artifact":"modes","path":"/rows/0/3","equals":4}
-//|       - {"artifact":"modes","path":"/rows/2/2","equals":4}
+//|       - {"artifact":"modes","path":"/rows/0/2","equals":1}
+//|       - {"artifact":"modes","path":"/rows/0/3","equals":0}
+//|       - {"artifact":"modes","path":"/rows/2/2","equals":1}
 //|   - case: tall
 //|     expect:
 //|       - {"artifact":"modes","path":"/rows/0/3","equals":2}
-//|       - {"artifact":"modes","path":"/rows/2/2","equals":10}
+//|       - {"artifact":"modes","path":"/rows/2/2","equals":2}
 //|       - {"artifact":"modes","path":"/rows/2/4","range":{"max":1e-15}}
 //|   - case: gradient
 //|     expect:
@@ -483,8 +569,21 @@ impl ExternalRule<f64> for SweepCounter {
         w: &[f64],
         g: &mut [f64],
     ) -> Result<(), SciOxideError> {
-        self.reverse.fetch_add(1, Ordering::Relaxed);
         g[0] += w[0];
+        Ok(())
+    }
+    fn pullback_block(
+        &self,
+        _: usize,
+        _: &[f64],
+        _: &[f64],
+        w: &[f64],
+        g: &mut [f64],
+    ) -> Result<(), SciOxideError> {
+        self.reverse.fetch_add(1, Ordering::Relaxed);
+        for (target, &seed) in g.iter_mut().zip(w) {
+            *target += seed;
+        }
         Ok(())
     }
     fn pushforward(
@@ -638,16 +737,17 @@ emit_table_with_columns!(
 );
 ```
 
-With defaults $n = 6$ and $m = 3$, $m < n$ holds, so `Auto` performs 3 reverse sweeps like `Reverse`, while the tape specifying `Forward` performs 6 tangent sweeps.
-One-shot `jacobian` also performs 3 reverse sweeps with default `Auto`.
+At the default $n = 6$ and $m = 3$, `Auto` and `Reverse` compute three rows in a single reverse sweep, while `Forward` runs six tangent sweeps.
+One-shot `jacobian` also uses one reverse sweep with the default `Auto`.
 Every direction has zero relative difference from the closed form; rows obtained with `vjp_into` and columns with `jvp_into` also agree bit for bit with the Jacobian.
 For this function, reverse and tangent sweeps form identically rounded products.
 In general, contribution summation order differs by direction, so agreement is within rounding error.
 
-At $n = m = 4$, $m < n$ does not hold, so `Auto` performs 4 tangent sweeps.
-At $n = 2$ and $m = 10$, 2 tangent sweeps suffice, while specifying `Reverse` gives 10 reverse sweeps.
+At $n = m = 4$, `Auto` selects a single reverse sweep for all four rows.
+At $n = 2$ and $m = 10$, `Forward` computes two columns in two sweeps and `Reverse` uses two sweeps for blocks of eight and two rows.
+The estimates tie, so `Auto` chooses `Forward`.
 At $n = 12$ and $m = 1$, one reverse sweep obtains the gradient, while tangent sweeps require 12.
-Sweep count measures Jacobian computational cost in units of recording length.
+Even with equal sweep counts, the arithmetic cost depends on the number of rows per sweep.
 
 ## One-shot functions
 
@@ -670,7 +770,7 @@ Hessian one-shot calls `hvp` and `hessian` also create a new tape each time, so 
 A reverse sweep traverses the recording backward from output adjoint 1, adding contributions from every use to obtain adjoints.
 A scalar-function gradient requires one reverse sweep costing a constant multiple of evaluation independently of input dimension, while recording memory is proportional to operation count.
 Write functions for `R: Real`, pass closures directly in the argument position of `Tape::gradient_into` or `Tape::linearize`, and inspect recording size with `TapeReport::words`.
-The Jacobian takes $\min(m, n)$ sweeps to assemble; default `JacobianMode::Auto` selects reverse sweeps when $m < n$.
+`JacobianMode::Auto` compares estimated sweep counts and chooses tangent sweeps on a tie.
 For recordings with custom rules lacking forward rules, specify `JacobianMode::Reverse`.
 When differentiating the same function at many points, reuse a tape instead of one-shot calls, limiting allocation and second function executions to the first transform.
 
