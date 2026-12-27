@@ -437,14 +437,21 @@ fn normal_extreme_contracts<S: scioxide_core::RealScalar>() {
         normal_log_sf(-S::MAX).unwrap().into_f64().to_bits(),
         (-0.0_f64).to_bits()
     );
-    assert_eq!(
-        normal_quantile(S::HALF).unwrap().into_f64().to_bits(),
-        (-0.0_f64).to_bits()
-    );
-    assert_eq!(
-        normal_isf(S::HALF).unwrap().into_f64().to_bits(),
-        0.0_f64.to_bits()
-    );
+    let options = ProbabilityOptions::default();
+    for value in [
+        normal_quantile(S::HALF).unwrap(),
+        normal_isf(S::HALF).unwrap(),
+        normal_quantile_with_options(S::HALF, options)
+            .unwrap()
+            .try_value()
+            .unwrap(),
+        normal_isf_with_options(S::HALF, options)
+            .unwrap()
+            .try_value()
+            .unwrap(),
+    ] {
+        assert_eq!(value.into_f64().to_bits(), 0.0_f64.to_bits());
+    }
     assert_eq!(normal_quantile(S::ZERO).unwrap(), S::NEG_INFINITY);
     assert_eq!(normal_quantile(S::ONE).unwrap(), S::INFINITY);
     assert_eq!(normal_isf(S::ZERO).unwrap(), S::INFINITY);

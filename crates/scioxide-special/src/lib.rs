@@ -79,8 +79,20 @@
 //! may be real; [`Parameter`] states the rule. A complex parameter needs a
 //! complex argument.
 //!
-//! A scalar function has no batch form; evaluate it at many points by mapping
-//! and collecting. A sequence form exists only for consecutive Coulomb orders,
+//! # Batch evaluation
+//!
+//! For independent binary64 lanes, [`backend`] provides fixed-width SIMD
+//! kernels for `erf`, `erfc`, `erfcinv`, `normal_cdf` and `normal_quantile`. They
+//! evaluate infinite limits and return NaN for invalid lanes.
+//!
+//! ```
+//! use scioxide_special::backend::lanes_normal_quantile;
+//! let [lo, hi] = lanes_normal_quantile([0.25, 0.75]);
+//! assert_eq!(lo, -hi);
+//! ```
+//!
+//! To evaluate checked scalar functions at many points, map and collect
+//! their results. A sequence form exists only for consecutive Coulomb orders,
 //! where [`coulomb_wave_sequence`] reuses the order recurrence.
 //!
 //! ```
@@ -109,8 +121,7 @@
 //! Errors follow the [shared rules](scioxide_core#errors) and
 //! [non-finite rules](scioxide_core#non-finite-values). In this crate:
 //!
-//! - `NonFinite`: an argument is NaN or infinite. No function accepts infinite
-//!   arguments; limits at infinity are not evaluated.
+//! - `NonFinite`: a checked function received a NaN or infinite argument.
 //! - `DomainError` with [`DomainReason::Pole`](scioxide_core::DomainReason::Pole):
 //!   the argument is at a pole, such as `Γ(0)`. Some functions instead return
 //!   the limit `±∞` at a pole or singular endpoint; those say so.
@@ -321,6 +332,7 @@ extern crate alloc;
 #[cfg(all(test, not(feature = "std")))]
 extern crate std;
 
+pub mod backend;
 mod bessel_airy;
 mod combinatorial;
 mod complex_support;

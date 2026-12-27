@@ -1,5 +1,8 @@
 //! Reviewed root API inventory, compiled as an external consumer.
 #![allow(unused_imports)]
+use scioxide_special::backend::{
+    lanes_erf, lanes_erfc, lanes_erfcinv, lanes_normal_cdf, lanes_normal_quantile,
+};
 use scioxide_special::{
     AiryOptions, AngularMomentum, AngularOptions, AngularPlan, AngularState, AngularWorkspace,
     BesselIntegralOptions, BesselOptions, BetaOptions, ClausenOptions, CombinatorialOptions,
