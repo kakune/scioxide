@@ -19,6 +19,7 @@ fn check<S: RealScalar>(line: &str, decode: impl Fn(&str) -> S) {
         "bivariate_normal_cdf" => {
             bivariate_normal_cdf_with_options(args[0], args[1], args[2], options)
         }
+        "normal_copula_cdf" => normal_copula_cdf_with_options(args[0], args[1], args[2], options),
         _ => panic!("unknown fixture entry {line}"),
     }
     .unwrap_or_else(|e| panic!("{line}: {e}"));
@@ -31,7 +32,9 @@ fn check<S: RealScalar>(line: &str, decode: impl Fn(&str) -> S) {
     let ulp = (expected.abs().next_after(S::INFINITY) - expected.abs()).into_f64();
     let error = (actual - expected).abs().into_f64();
     let tolerance = match name {
-        "bivariate_normal_cdf" => 1e-15 + if S::MANTISSA_DIGITS == 24 { ulp } else { 0.0 },
+        "bivariate_normal_cdf" | "normal_copula_cdf" => {
+            1e-15 + if S::MANTISSA_DIGITS == 24 { ulp } else { 0.0 }
+        }
         _ if S::MANTISSA_DIGITS == 24 => ulp,
         "normal_log_interval" => 16.0 * ulp,
         _ => 8.0 * ulp,
@@ -147,8 +150,68 @@ fn correlation_identities_and_budget() {
 }
 
 #[test]
+fn copula_limits_and_frechet_bounds() {
+    let one = ProbabilityOptions::new(Budget::ONE);
+    let next = 1.0_f64.next_down();
+    for u in [0., f64::from_bits(1), 1e-315, 1e-14, 0.2, 0.75, next, 1.] {
+        for r in [-1., -next, -0.5, 0., 0.5, next, 1.] {
+            for (v, exact) in [(0., 0.), (1., u)] {
+                let report = normal_copula_cdf_with_options(u, v, r, one).unwrap();
+                assert_eq!(report.try_value().unwrap(), exact);
+                assert_eq!(report.counts().iterations(), 0);
+                assert_eq!(report.termination(), SpecialFunctionTermination::Exact);
+                assert_eq!(normal_copula_cdf(v, u, r).unwrap(), exact);
+            }
+            for v in [0.125, 0.5, 0.8, next] {
+                let p = normal_copula_cdf(u, v, r).unwrap();
+                assert_eq!(p, normal_copula_cdf(v, u, r).unwrap());
+                assert!((normal_copula_cdf(u, v, -1.).unwrap()..=u.min(v)).contains(&p));
+                if r == 1. {
+                    assert_eq!(p, u.min(v));
+                } else if r == 0. {
+                    assert_eq!(p, u * v);
+                }
+            }
+        }
+    }
+    // The exact binary64 inputs sum to 1 + 2⁻⁵⁴, which rounds to 1.
+    let p = normal_copula_cdf_with_options(0.2, 0.8, -1., one).unwrap();
+    assert_eq!(p.termination(), SpecialFunctionTermination::Exact);
+    assert_eq!(p.try_value().unwrap(), 2.0_f64.powi(-54));
+    assert_eq!(normal_copula_cdf(0.25, 0.75, -1.).unwrap(), 0.);
+}
+
+#[test]
+fn copula_charges_quantiles_and_quadrature_once() {
+    for (rho, units) in [(0., 1), (0.25, 8), (0.5, 14), (-0.9, 22), (0.99, 23)] {
+        let f = |budget| {
+            normal_copula_cdf_with_options(0.25_f64, 0.4, rho, ProbabilityOptions::new(budget))
+        };
+        let result = f(Budget::try_from(units).unwrap()).unwrap();
+        assert_eq!(result.counts().iterations(), units);
+        if units > 1 {
+            let error = f(Budget::try_from(units - 1).unwrap()).unwrap_err();
+            assert!(
+                matches!(error.view(), SciOxideErrorView::ConvergenceFailure {
+                reason: ConvergenceReason::IterationLimit, diagnostics, ..
+            } if diagnostics.counts().total().unwrap().iterations() == units - 1)
+            );
+        }
+    }
+}
+
+#[test]
 fn invalid_inputs_have_typed_errors() {
     for (result, arg) in [
+        (normal_copula_cdf(-0.1, 0., 1.), argument!("u")),
+        (
+            normal_copula_cdf(1., 1.0_f64.next_up(), -1.),
+            argument!("v"),
+        ),
+        (
+            normal_copula_cdf(0., 0., -1.0_f64.next_up()),
+            argument!("rho"),
+        ),
         (normal_interval(0.0_f64, -1.), argument!("half_width")),
         (
             normal_log_interval(1., 0.0_f64.next_down()),
@@ -174,6 +237,9 @@ fn invalid_inputs_have_typed_errors() {
             bivariate_normal_cdf(v, 0., 0.),
             bivariate_normal_cdf(0., v, 1.),
             bivariate_normal_cdf(0., 0., v),
+            normal_copula_cdf(v, 0., 1.),
+            normal_copula_cdf(1., v, 0.),
+            normal_copula_cdf(0., 0., v),
         ] {
             assert!(matches!(
                 result.unwrap_err().view(),

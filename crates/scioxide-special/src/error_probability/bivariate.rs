@@ -1,16 +1,21 @@
 //! Bivariate normal probabilities by quadrature in the correlation.
 
-use super::{error_fn::erf, real_faddeeva::erfcx};
+use super::{error_fn::erf, probability::normal_quantile_kernel, real_faddeeva::erfcx};
 use crate::result::{Bound, Evaluation};
 use crate::support::{PROBABILITY_ERRORS, Work, check_finite, require_finite_param};
 use crate::{ProbabilityOptions, SpecialFunctionResult, normal_cdf, normal_interval};
 use core::f64::consts::{FRAC_1_SQRT_2, TAU};
 use scioxide_core::{RealScalar, SciOxideError, algorithm_component, argument};
 
+// Genz's switch from integrating out of independence to integrating
+// back from the nearer endpoint of the correlation interval.
+const HIGH_CORRELATION: f64 = 0.925;
+
 crate::dispatch::entry! {
     #[doc = crate::dispatch::entry!(@operation, r###"Computes the standard bivariate normal CDF `P(X ≤ x, Y ≤ y)`.
 
 Both marginals are standard normal and `rho = ρ` is their correlation.
+For marginal probabilities instead of thresholds use [`normal_copula_cdf`](crate::normal_copula_cdf).
 For `ρ = 0` the result is `Φ(x) Φ(y)`, for `ρ = 1` it is `Φ(min(x, y))` and
 for `ρ = −1` it is the standard normal mass of `[−y, x]`, zero if `x ≤ −y`.
 
@@ -49,6 +54,114 @@ with `IterationLimit`.
     evaluate |options, context| { evaluate(x, y, rho, options) }
 }
 
+crate::dispatch::entry! {
+    #[doc = crate::dispatch::entry!(@operation, r###"Computes the Gaussian copula CDF of two marginal probabilities.
+
+For `u, v ∈ [0, 1]`, correlation `ρ = rho ∈ [−1, 1]`, standard normal CDF
+`Φ` and [bivariate normal CDF](crate::bivariate_normal_cdf) `Φ₂`,
+
+```text
+C(u, v; ρ) = Φ₂(Φ⁻¹(u), Φ⁻¹(v); ρ).
+```
+
+A zero margin gives zero and a unit margin leaves the other probability.
+At `ρ = 1` the value is `min(u, v)`, at `ρ = −1` it is `max(0, u + v − 1)`.
+These identities use no work units. Independence costs one unit for `uv`.
+Otherwise two [quantiles](crate::normal_quantile) and Genz's quadrature
+cost one unit per quantile, node and scaled tail. The calculation uses
+bounded time and no allocation. Binary32 rounds once after binary64
+evaluation. The detailed result has no derivative.
+
+# Examples
+
+```
+let p = scioxide_special::normal_copula_cdf(0.5_f64, 0.5, 0.5)?;
+assert!((p - 1.0 / 3.0).abs() < 1e-15);
+# Ok::<(), scioxide_core::SciOxideError>(())
+```"###, r###"
+The binary64 absolute error on the [reference grid](crate#accuracy) is at
+most `1e−15`. The quadrature estimate allows `8ε` plus destination rounding.
+Small probabilities can have large relative errors."###, r###"
+An argument outside its interval gives `DomainError` with `OutsideDomain`.
+An insufficient budget gives `ConvergenceFailure` with `IterationLimit`.
+
+# References
+
+- A. Genz, [Numerical computation of rectangular bivariate and trivariate normal
+  and t probabilities](https://doi.org/10.1023/B:STCO.0000035304.20635.31),
+  *Statistics and Computing* 14, 251–260, 2004."###)]
+    pub normal_copula_cdf [S: RealScalar] (u: S, v: S, rho: S) -> S
+    where [];
+    options options: ProbabilityOptions;
+    detailed normal_copula_cdf_with_options -> SpecialFunctionResult<S>;
+    evaluate |options, context| { copula(u, v, rho, options) }
+}
+
+fn check_correlation<S: RealScalar>(rho: S) -> Result<(), SciOxideError> {
+    require_finite_param(rho, "correlation must be finite")?;
+    if rho.abs() > S::ONE {
+        return Err(PROBABILITY_ERRORS.outside(argument!("rho")));
+    }
+    Ok(())
+}
+
+fn copula<S: RealScalar>(
+    u: S,
+    v: S,
+    rho: S,
+    options: ProbabilityOptions,
+) -> Result<Evaluation<S>, SciOxideError> {
+    if let Some(result) = crate::support::delegate_f32::<S, _, _>(
+        || copula(u.into_f64(), v.into_f64(), rho.into_f64(), options),
+        |wide| wide.narrow(),
+    ) {
+        return result;
+    }
+    require_finite_param(u, "first marginal probability must be finite")?;
+    require_finite_param(v, "second marginal probability must be finite")?;
+    check_correlation(rho)?;
+    if !(S::ZERO..=S::ONE).contains(&u) {
+        return Err(PROBABILITY_ERRORS.outside(argument!("u")));
+    }
+    if !(S::ZERO..=S::ONE).contains(&v) {
+        return Err(PROBABILITY_ERRORS.outside(argument!("v")));
+    }
+    let (lo, hi, r) = (u.min(v).into_f64(), u.max(v).into_f64(), rho.into_f64());
+    // If the lower Fréchet bound is positive then hi ≥ 1/2, so 1−hi
+    // is exact. Adding u and v first could erase the entire excess.
+    let lower = (lo - (1.0 - hi)).max(0.0);
+    let mut work = Work::new(options.iteration_budget().get());
+    let (value, bound) = if lo == 0.0 || hi == 1.0 || r.abs() == 1.0 {
+        let exact = if r == -1.0 { lower } else { lo };
+        (S::from_f64_ieee(exact), Bound::exact())
+    } else if r == 0.0 {
+        work.try_step()?;
+        let product = u * v;
+        (product, Bound::rounded(product))
+    } else {
+        work.steps(2)?;
+        let (x, y) = (normal_quantile_kernel(lo)?, normal_quantile_kernel(hi)?);
+        let base = if r.abs() <= HIGH_CORRELATION {
+            lo * hi
+        } else if r > 0.0 {
+            lo
+        } else {
+            lower
+        };
+        let value = check_finite(correlated(x, y, r, base, &mut work)?)?;
+        (
+            S::from_f64_ieee(value.clamp(lower, lo)),
+            Bound::calibrated_absolute(S::from_f64_ieee(8.0 * f64::EPSILON)),
+        )
+    };
+    super::probability::finish(
+        value,
+        bound,
+        &work,
+        algorithm_component!("normal_copula_cdf"),
+    )
+}
+
 fn evaluate<S: RealScalar>(
     x: S,
     y: S,
@@ -63,10 +176,7 @@ fn evaluate<S: RealScalar>(
     }
     require_finite_param(x, "first normal threshold must be finite")?;
     require_finite_param(y, "second normal threshold must be finite")?;
-    require_finite_param(rho, "correlation must be finite")?;
-    if rho.abs() > S::ONE {
-        return Err(PROBABILITY_ERRORS.outside(argument!("rho")));
-    }
+    check_correlation(rho)?;
     let mut work = Work::new(options.iteration_budget().get());
     let (x, y, r) = (x.into_f64(), y.into_f64(), rho.into_f64());
     let value = check_finite(cdf(x, y, r, &mut work)?)?;
@@ -165,16 +275,24 @@ fn cdf(x: f64, y: f64, r: f64, work: &mut Work) -> Result<f64, SciOxideError> {
         work.try_step()?;
         return normal_cdf(x.min(y));
     }
-    if r.abs() > 0.925 {
-        let base = perfect(x, y, r, work)?;
+    let base = if r.abs() > HIGH_CORRELATION {
+        perfect(x, y, r, work)?
+    } else {
+        work.steps(2)?;
+        normal_cdf(x)? * normal_cdf(y)?
+    };
+    if r == 0.0 {
+        return Ok(base);
+    }
+    correlated(x, y, r, base, work)
+}
+
+// Integrate from the known CDF at independence or perfect correlation.
+fn correlated(x: f64, y: f64, r: f64, base: f64, work: &mut Work) -> Result<f64, SciOxideError> {
+    if r.abs() > HIGH_CORRELATION {
         let width = ((1.0 - r) * (1.0 + r)).sqrt();
         let sign = r.signum();
         return Ok(base - sign * singular_integral(x, sign * y, width, work)? / TAU);
-    }
-    work.steps(2)?;
-    let base = normal_cdf(x)? * normal_cdf(y)?;
-    if r == 0.0 {
-        return Ok(base);
     }
     let rule = if r.abs() < 0.3 {
         GL6

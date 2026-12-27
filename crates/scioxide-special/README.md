@@ -7,7 +7,7 @@ Most scalar functions can also return an error estimate and forms that survive o
 ## Main entry points
 
 - Gamma, beta and combinatorics: `gamma`, `ln_gamma`, `digamma`, `beta`, `gamma_p`, `gamma_p_inv`, `beta_inc`, `beta_inc_inv`, `factorial`, `binomial`, `pochhammer`, `bernoulli`.
-- Error and probability functions: `erf`, `erfc`, `erfcx`, `erfinv`, `erfcinv`, `dawson`, `faddeeva`, `voigt_profile`, `normal_cdf`, `normal_quantile`, `normal_interval`, `normal_log_interval`, `bivariate_normal_cdf`, `owens_t`.
+- Error and probability functions: `erf`, `erfc`, `erfcx`, `erfinv`, `erfcinv`, `dawson`, `faddeeva`, `voigt_profile`, `normal_cdf`, `normal_quantile`, `normal_interval`, `normal_log_interval`, `bivariate_normal_cdf`, `normal_copula_cdf`, `owens_t`.
 - Fixed-width SIMD in `backend`: `lanes_erf`, `lanes_erfc`, `lanes_erfcinv`, `lanes_normal_cdf`, `lanes_normal_quantile`.
 - Bessel family: `bessel_j`, `bessel_y`, `bessel_i`, `bessel_k`, `hankel_1`, `spherical_jn`, `airy_ai`, `airy_bi`, `kelvin`, `struve`, `parabolic_d`.
 - Elliptic: `elliptic_k`, `elliptic_e`, `carlson_rf`, `jacobi_sn`.

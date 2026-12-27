@@ -1091,6 +1091,13 @@ where
     pair!(
         inputs,
         counts,
+        ["normal_copula_cdf"],
+        |a| normal_copula_cdf(r(a[0]), r(a[1]), r(a[2])),
+        normal_copula_cdf_with_options
+    );
+    pair!(
+        inputs,
+        counts,
         ["normal_cdf"],
         |a| normal_cdf(r(a[0])),
         normal_cdf_with_options
@@ -2913,7 +2920,7 @@ fn plain_values_equal_detailed_values_on_oracle_inputs() {
         })
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(tally.rows.len(), 244, "registered operations");
+    assert_eq!(tally.rows.len(), 245, "registered operations");
 }
 
 /// Builds the plan for the largest doubled momentum in `twice_j`.

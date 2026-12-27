@@ -1,7 +1,8 @@
 //! Analytic and high-precision checks of the probability rules.
 #![allow(clippy::unwrap_used)]
 use scioxide_ad::{
-    Dual, Jet, Lanes, MultiDual, Real, bivariate_normal_cdf, grad, hessian, hvp, normal_interval,
+    Dual, Jet, Lanes, MultiDual, NonFinitePolicy, Real, Tape, TapeOptions, bivariate_normal_cdf,
+    grad, hessian, hvp, normal_copula_cdf, normal_interval,
 };
 
 fn unary<R: Real>(x: R) -> [R; 5] {
@@ -440,6 +441,11 @@ fn quantile_composition_preserves_endpoint_values_and_gradients() {
                 let point = [u, v, rho];
                 let [x, y, r] = MultiDual::variables(point);
                 let p = joint_quantiles(x, y, r);
+                let direct = normal_copula_cdf(x, y, r);
+                assert!((direct.value() - value).abs() <= 1e-15);
+                for (slope, expected) in direct.gradient().into_iter().zip(gradient) {
+                    close(slope, expected);
+                }
                 let (q, g) =
                     scioxide_ad::value_and_grad(|z| Ok(joint_quantiles(z[0], z[1], z[2])), &point)
                         .unwrap();
@@ -493,4 +499,181 @@ fn infinite_thresholds_keep_singularities_and_invalid_lanes_local() {
     for r in [f64::NAN, inf, -inf] {
         assert!(bivariate_normal_cdf(-inf, inf, r).is_nan());
     }
+}
+
+#[test]
+fn copula_hessian_and_mixed_modes() {
+    // mpmath 1.3.0 at 420 digits. The six independent entries are in
+    // the upper triangle, row by row, from differentiating the conditional CDFs.
+    for (point, slopes, [uu, uv, ur, vv, vr, rr]) in [
+        (
+            [0.25, 0.625, 0.5],
+            [0.7755798637728242, 0.1678239001163589, 0.10988799435141582],
+            [
+                -0.5440972084199518,
+                0.9119383726795621,
+                0.38444472856906897,
+                -0.38211535673032154,
+                -0.25342724280597606,
+                -0.03357834548842197,
+            ],
+        ),
+        (
+            [0.2, 0.7, -0.875],
+            [0.3307139339599163, 0.2145747335248566, 0.2096070583822679],
+            [
+                2.3400009210280874,
+                2.1533343775564804,
+                1.2227408931710662,
+                1.5171308006695783,
+                0.5453458627242201,
+                -0.4728659758955757,
+            ],
+        ),
+    ] {
+        let g = grad(|x| Ok(normal_copula_cdf(x[0], x[1], x[2])), &point).unwrap();
+        for (&actual, expected) in g.as_slice().iter().zip(slopes) {
+            close(actual, expected);
+        }
+        let h = hessian(|x| Ok(normal_copula_cdf(x[0], x[1], x[2])), &point).unwrap();
+        for (&actual, expected) in h
+            .as_slice()
+            .iter()
+            .zip([uu, uv, ur, uv, vv, vr, ur, vr, rr])
+        {
+            close(actual, expected);
+        }
+        let mixed = grad(
+            |x| {
+                let [u, v, r] = [x[0], x[1], x[2]];
+                Ok(normal_copula_cdf(Dual::variable(u), Dual::lift(v), Dual::lift(r)).derivative())
+            },
+            &point,
+        )
+        .unwrap();
+        for (&actual, expected) in mixed.as_slice().iter().zip([uu, uv, ur]) {
+            close(actual, expected);
+        }
+    }
+}
+
+#[test]
+fn copula_tail_derivatives_avoid_reciprocal_density() {
+    let options = TapeOptions::new().with_non_finite_policy(NonFinitePolicy::Error);
+    let mut tape = Tape::<f64>::new(options);
+    // Exact IEEE inputs at 420 digits. Quantile errors in exponents grow
+    // as ε·a², where |a| < 39. Allow 8192ε for the density ratios.
+    for (u, du, uu, uv) in [
+        (
+            1e-14,
+            0.9999949981214445,
+            -171723685.11904603,
+            6.695360330029779e-5,
+        ),
+        (
+            1e-24,
+            0.9999999980512556,
+            -661125352833901.8,
+            3.412299548810162e-8,
+        ),
+        (1e-200, 1., -6.944985723813804e131, 1.0528181806107051e-66),
+        (1e-315, 1., -2.768465407836466e208, 5.273142453912766e-105),
+    ] {
+        for v in [1., 0.5] {
+            let point = [u, v, 0.5];
+            let mut g = [0.; 3];
+            let p = tape
+                .gradient_into(
+                    |x| Ok(normal_copula_cdf(x[0], x[1], x[2])),
+                    &point,
+                    &mut g,
+                    scioxide_core::ExecutionContext::sequential(),
+                )
+                .unwrap();
+            let h = hessian(|x| Ok(normal_copula_cdf(x[0], x[1], x[2])), &point).unwrap();
+            let matrix = h.as_slice();
+            assert!(matrix.iter().all(|x| x.is_finite()));
+            if v == 1. {
+                assert_eq!(p, u);
+                assert_eq!(g, [1., 0., 0.]);
+                assert_eq!(matrix, &[0.; 9]);
+            } else {
+                close(g[0], du);
+                for (actual, expected) in [(matrix[0], uu), (matrix[1], uv), (matrix[3], uv)] {
+                    assert!((actual / expected - 1.).abs() <= 8192. * f64::EPSILON);
+                }
+            }
+        }
+    }
+    let second = |r| {
+        let u = Dual::variable(Dual::variable(1e-315_f64));
+        normal_copula_cdf(u, Dual::constant(0.5), Dual::constant(r))
+            .derivative()
+            .derivative()
+    };
+    assert_eq!(second(0.), 0.);
+    assert!((second(1e-315) / -0.010500248866134118 - 1.).abs() <= 8192. * f64::EPSILON);
+    let u = Dual::variable(Dual::variable(1e-40_f32));
+    let p = normal_copula_cdf(u, Dual::constant(0.5), Dual::constant(0.5));
+    assert_eq!(p.derivative().value(), 1.);
+    // At |a| ≈ 13.3 the binary32 exponent amplifies rounding by a².
+    assert!((p.derivative().derivative() / -2.576107e25 - 1.).abs() <= 512. * f32::EPSILON);
+}
+
+#[test]
+fn copula_endpoints_and_singular_lanes() {
+    for u in [0., 0.25, 1.] {
+        for v in [0., 1.] {
+            let x = Jet::<f64, 3>::variable(u);
+            let y = Jet::constant(v);
+            let r = Jet::constant(0.5);
+            for p in [normal_copula_cdf(x, y, r), normal_copula_cdf(y, x, r)] {
+                let [value, first, second] = p.coefficients();
+                assert_eq!(value, u * v);
+                assert_eq!(first, if u == 0.25 { v } else { 0. });
+                assert!(second.is_nan());
+            }
+        }
+    }
+    let [u, v, r] = MultiDual::variables([
+        Lanes::from_array([0.2_f64, 0.25, 0.25, 0.75, 0.25, 0.5, 1e-315, 1.1]),
+        Lanes::from_array([0.8, 0.75, 0.5, 0.25, 0.25, 0.5, 1., 0.]),
+        Lanes::from_array([-1., -1., -1., 1., 1., 0.5, 0., 0.]),
+    ]);
+    let p = normal_copula_cdf(u, v, r);
+    let [du, dv, dr] = p.gradient().map(Lanes::to_array);
+    assert_eq!(p.value().to_array()[0], 2.0_f64.powi(-54));
+    assert_eq!(
+        [du[0], dv[0], du[2], dv[2], du[3], dv[3]],
+        [1., 1., 0., 0., 0., 1.]
+    );
+    for i in [1, 4, 7] {
+        assert!(du[i].is_nan() && dv[i].is_nan());
+    }
+    assert!(dr[..5].iter().all(|x| x.is_nan()));
+    assert_eq!([du[5], dv[5], du[6], dv[6], dr[6]], [0.5, 0.5, 1., 0., 0.]);
+    close(dr[5], 0.18377629847393068);
+    assert!(p.value().to_array()[7].is_nan() && dr[7].is_nan());
+}
+
+#[test]
+fn copula_curvature_in_mixed_lanes() {
+    // At the two medians s = t = 0, hence Cᵤᵤ = −ρ/w. A neighboring
+    // inverse endpoint or singular correlation must not affect this lane.
+    let near = 1.0_f64.next_down();
+    let u = Lanes::from_array([0.5, 0.5, 1e-315, 0.5, 1e-315, 0., 0.5, 0.5]);
+    let v = Lanes::from_array([0.5, 0.5, 0.5, 0.5, 1., 0.5, 0.1, 0.5]);
+    let rho = Lanes::from_array([near, -near, 0.5, 0., 0.5, 0.5, 1., f64::NAN]);
+    let p = normal_copula_cdf(
+        Dual::variable(Dual::variable(u)),
+        Dual::lift(Dual::lift(v)),
+        Dual::lift(Dual::lift(rho)),
+    );
+    let uu = p.derivative().derivative().to_array();
+    let w = ((1. - near) * (1. + near)).sqrt();
+    close(uu[0], -near / w);
+    close(uu[1], near / w);
+    assert!((uu[2] / -2.768465407836466e208 - 1.).abs() <= 8192. * f64::EPSILON);
+    assert_eq!(&uu[3..7], &[0.; 4]);
+    assert!(p.value().value().to_array()[7].is_nan());
 }

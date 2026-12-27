@@ -127,6 +127,36 @@ fn combine<S: RealScalar, R: Real<S>, const N: usize>(
     R::combine(&args, value, &partials).unwrap_or_else(|_| R::constant(S::NAN))
 }
 
+// Evaluate each scalar probability once. The primal of a partial is the
+// corresponding partial one level down, so nested modes can reuse the
+// same quantiles, exponentials and conditional scores at every level.
+#[inline]
+fn probability<S: RealScalar, R: Real<S>, const N: usize>(
+    args: [R; N],
+    evaluate: impl Fn([S; N]) -> S,
+    differentiate: impl FnOnce([R::Primal; N], R::Mask) -> [R::Primal; N],
+) -> R {
+    let value = R::Base::from_fn(|i| evaluate(args.map(|x| x.base().lane(i).unwrap_or(S::NAN))));
+    if R::LEVEL == 0 {
+        return R::passive(value);
+    }
+    let partials = differentiate(args.map(R::primal), value.is_finite());
+    lift_partials(args, value, partials)
+}
+
+#[inline]
+fn lift_partials<S: RealScalar, R: Real<S>, const N: usize>(
+    args: [R; N],
+    value: R::Base,
+    partials: [R::Primal; N],
+) -> R {
+    if R::LEVEL == 0 {
+        return R::passive(value);
+    }
+    let primal = lift_partials(args.map(R::primal), value, partials.map(R::Primal::primal));
+    combine(args, primal, partials)
+}
+
 /// Computes the standard normal mass between `center − half_width` and
 /// `center + half_width` and propagates its partial derivatives.
 ///
@@ -153,30 +183,22 @@ fn combine<S: RealScalar, R: Real<S>, const N: usize>(
 /// ```
 #[must_use]
 pub fn normal_interval<S: RealScalar, R: Real<S>>(center: R, half_width: R) -> R {
-    if R::LEVEL == 0 {
-        return R::passive(R::Base::from_fn(|i| {
-            interval_value(
-                center.base().lane(i).unwrap_or(S::NAN),
-                half_width.base().lane(i).unwrap_or(S::NAN),
-            )
-        }));
-    }
-    let (m, h) = (center.primal(), half_width.primal());
-    let value = normal_interval(m, h);
-    let valid = value.base().is_finite();
-    let finite = valid & m.base().is_finite() & h.base().is_finite();
-    let limit = R::Primal::select(valid, R::Primal::zero(), R::Primal::constant(S::NAN));
-    let partials = if finite.any() {
+    probability([center, half_width], interval_value, |[m, h], valid| {
+        let finite = valid & m.base().is_finite() & h.base().is_finite();
+        if finite.all() {
+            return interval_partials(m, h);
+        }
+        let limit = R::Primal::select(valid, R::Primal::zero(), R::Primal::constant(S::NAN));
+        if !finite.any() {
+            return [limit; 2];
+        }
         let [m, h] = [m, h].map(|x| R::Primal::select(finite, x, R::Primal::zero()));
         interval_partials(m, h).map(|p| R::Primal::select(finite, p, limit))
-    } else {
-        [limit; 2]
-    };
-    combine([center, half_width], value, partials)
+    })
 }
 
 #[inline]
-fn interval_value<S: RealScalar>(m: S, h: S) -> S {
+fn interval_value<S: RealScalar>([m, h]: [S; 2]) -> S {
     if m.is_finite() && h.is_finite() {
         scioxide_special::normal_interval(m, h).unwrap_or(S::NAN)
     } else if m.is_infinite() && h.is_finite() && h >= S::ZERO {
@@ -260,6 +282,7 @@ fn interval_partials<S: RealScalar, R: Real<S>>(m: R, h: R) -> [R; 2] {
 /// convention differs from the right derivative 1 at probability 0 when
 /// `0 < rho < 1` and the other threshold is finite. [`Jet`](crate::Jet)
 /// uses IEEE products, so `0 · NaN` gives NaN in that composition.
+/// Use [`normal_copula_cdf`] when the inputs are marginal probabilities.
 ///
 /// At `rho = ±1` the threshold partials follow the limiting
 /// one-dimensional probability, with NaN at
@@ -283,34 +306,36 @@ fn interval_partials<S: RealScalar, R: Real<S>>(m: R, h: R) -> [R; 2] {
 ///   *Biometrika* 41, 351–360, 1954.
 #[must_use]
 pub fn bivariate_normal_cdf<S: RealScalar, R: Real<S>>(x: R, y: R, rho: R) -> R {
-    if R::LEVEL == 0 {
-        return R::passive(R::Base::from_fn(|i| {
-            // The checked kernel saturates beyond 39. Substitute only for
-            // infinities, preserving NaNs and every finite threshold.
-            let threshold = |v: R| {
-                let t = v.base().lane(i).unwrap_or(S::NAN);
-                if t.is_infinite() {
-                    S::from_f64_ieee(40.0).copysign(t)
-                } else {
-                    t
-                }
-            };
-            scioxide_special::bivariate_normal_cdf(
-                threshold(x),
-                threshold(y),
-                rho.base().lane(i).unwrap_or(S::NAN),
-            )
-            .unwrap_or(S::NAN)
-        }));
-    }
-    let (u, v, r) = (x.primal(), y.primal(), rho.primal());
-    let value = bivariate_normal_cdf(u, v, r);
-    let partials = bivariate_partials(u, v, r, value.base().is_finite());
-    combine([x, y, rho], value, partials)
+    // The checked kernel saturates beyond 39. Substitute only for
+    // infinities, preserving NaNs and every finite threshold.
+    let threshold = |t: S| {
+        if t.is_infinite() {
+            S::from_f64_ieee(40.0).copysign(t)
+        } else {
+            t
+        }
+    };
+    probability(
+        [x, y, rho],
+        |[x, y, r]| {
+            scioxide_special::bivariate_normal_cdf(threshold(x), threshold(y), r).unwrap_or(S::NAN)
+        },
+        bivariate_partials,
+    )
 }
 
-fn bivariate_partials<S: RealScalar, R: Real<S>>(x: R, y: R, r: R, valid: R::Mask) -> [R; 3] {
+// Rearrange near ±1 to retain the low bits when x ≈ ±y.
+#[inline]
+fn conditional_scores<S: RealScalar, R: Real<S>>(x: R, y: R, r: R) -> (R, R, R) {
     let one = R::one();
+    let w = ((one - r) * (one + r)).sqrt();
+    let sign = R::select(r.ge(R::zero()), one, -one);
+    let near = r.base().abs().gt(R::Base::constant(S::HALF));
+    let score = |u: R, v: R| R::select(near, (u - sign * v) + (sign - r) * v, u - r * v) / w;
+    (score(y, x), score(x, y), w)
+}
+
+fn bivariate_partials<S: RealScalar, R: Real<S>>([x, y, r]: [R; 3], valid: R::Mask) -> [R; 3] {
     let zero = R::zero();
     let nan = R::constant(S::NAN);
     let nonsingular = r.base().abs().lt(R::Base::one()) & valid;
@@ -318,20 +343,9 @@ fn bivariate_partials<S: RealScalar, R: Real<S>>(x: R, y: R, r: R, valid: R::Mas
     let (px, py) = (x.normal_pdf(), y.normal_pdf());
     let regular = if inside.any() {
         // Mask before division so even a mixed pack never evaluates a
-        // singular denominator. Rearrange near ±1 to preserve equal thresholds.
+        // singular denominator.
         let [x, y, rho] = [x, y, r].map(|v| R::select(inside, v, zero));
-        let w = ((one - rho) * (one + rho)).sqrt();
-        let conditional = |u: R, v: R| {
-            let sign = R::select(rho.ge(zero), one, -one);
-            let near = (u - sign * v) + (sign - rho) * v;
-            R::select(
-                rho.base().abs().gt(R::Base::constant(S::HALF)),
-                near,
-                u - rho * v,
-            ) / w
-        };
-        let s = conditional(y, x);
-        let t = conditional(x, y);
+        let (s, t, w) = conditional_scores(x, y, rho);
         [
             px * s.normal_cdf(),
             py * t.normal_cdf(),
@@ -367,4 +381,131 @@ fn bivariate_partials<S: RealScalar, R: Real<S>>(x: R, y: R, r: R, valid: R::Mas
             R::select(nonsingular, limit[i], edge[i]),
         )
     })
+}
+
+/// Computes the Gaussian copula CDF and propagates partial derivatives
+/// in the marginal probabilities `u`, `v` and correlation `rho`.
+///
+/// Values follow [`scioxide_special::normal_copula_cdf`]. For interior
+/// probabilities and `|ρ| < 1`, set `a = Φ⁻¹(u)`, `b = Φ⁻¹(v)`,
+/// `w = √((1−ρ)(1+ρ))`, `s = (b−ρa)/w` and `t = (a−ρb)/w`.
+/// Here `Φ` and `φ` are the standard normal CDF and density.
+/// The partials are `Φ(s)`, `Φ(t)` and `φ(a)φ(s)/w`. Analytic second
+/// partials avoid forming a quantile derivative that may overflow in the
+/// tails. A derivative outside the scalar range can still overflow.
+///
+/// For `|ρ| < 1`, an endpoint probability has zero partial by convention.
+/// The other partial follows the remaining marginal, so `C(u,1;ρ) = u`
+/// has slope one for `0 < u < 1`. The correlation partial vanishes there.
+/// At `ρ = ±1` differentiate the limiting minimum or positive part, with
+/// NaN at the kink and for the correlation partial. Invalid inputs give
+/// NaN in the affected lane. [`Real::combine`] gives [`Jet`](crate::Jet)
+/// coefficients through `c₁`. Work per lane and level is bounded.
+/// Only tape recording can allocate.
+///
+/// # Examples
+///
+/// ```
+/// use scioxide_ad::{Dual, Real, normal_copula_cdf};
+/// let u = Dual::variable(1e-315_f64);
+/// let p = normal_copula_cdf(u, Dual::one(), Dual::constant(0.5));
+/// assert_eq!(p, u);
+/// ```
+///
+/// # References
+///
+/// - R. L. Plackett, A reduction formula for normal multivariate integrals,
+///   *Biometrika* 41, 351–360, 1954.
+#[must_use]
+pub fn normal_copula_cdf<S: RealScalar, R: Real<S>>(u: R, v: R, rho: R) -> R {
+    probability(
+        [u, v, rho],
+        |[u, v, r]| scioxide_special::normal_copula_cdf(u, v, r).unwrap_or(S::NAN),
+        copula_partials,
+    )
+}
+
+fn copula_partials<S: RealScalar, R: Real<S>>([u, v, r]: [R; 3], valid: R::Mask) -> [R; 3] {
+    let (zero, one, nan) = (R::zero(), R::one(), R::constant(S::NAN));
+    let nonsingular = valid & r.base().abs().lt(R::Base::one());
+    let interior = |x: R| x.gt(zero) & x.lt(one);
+    let inside = nonsingular & interior(u) & interior(v);
+    let regular = if inside.any() {
+        // Keep inverse endpoints and zero denominators out of mixed packs.
+        let margin = |x| R::select(inside, x, R::constant(S::HALF));
+        copula_interior([margin(u), margin(v), R::select(inside, r, zero)])
+    } else {
+        [nan; 3]
+    };
+    if inside.all() {
+        return regular;
+    }
+    let limit = [
+        R::select(interior(u) & v.ge(one), one, zero),
+        R::select(interior(v) & u.ge(one), one, zero),
+        zero,
+    ];
+    // Compare the smaller probability with the exact complement of the
+    // larger one near u+v=1. Both partials must see the same kink.
+    let step = |a: R, b: R| R::select(valid & a.gt(b), one, R::select(valid & a.lt(b), zero, nan));
+    let lo = R::select(u.lt(v), u, v);
+    let hi = R::select(u.lt(v), v, u);
+    let negative = step(lo, one - hi);
+    let edge = [
+        R::select(r.gt(zero), step(v, u), negative),
+        R::select(r.gt(zero), step(u, v), negative),
+        nan,
+    ];
+    core::array::from_fn(|i| {
+        R::select(
+            inside,
+            regular[i],
+            R::select(nonsingular, limit[i], edge[i]),
+        )
+    })
+}
+
+// Split eˣ into two equal factors. For interior margins |Φ⁻¹| < 39
+// (< 15 for binary32), so each factor of a density ratio fits even when
+// the reciprocal density alone would overflow.
+#[inline]
+fn scaled_exp<S: RealScalar, R: Real<S>>(scale: R, exponent: R) -> R {
+    let root = (exponent * S::HALF).exp();
+    (scale * root) * root
+}
+
+fn copula_interior<S: RealScalar, R: Real<S>>(args: [R; 3]) -> [R; 3] {
+    let [u, v, r] = args.map(R::primal);
+    let (a, b) = (u.normal_quantile(), v.normal_quantile());
+    let (s, t, w) = conditional_scores(a, b, r);
+    let independent = r.base().abs().le(R::Base::zero());
+    let joint_scale = R::Primal::constant(S::from_f64_ieee(core::f64::consts::TAU.recip())) / w;
+    let joint_exponent = -(a * a + s * s) * S::HALF;
+    let gradient = [
+        R::Primal::select(independent, v, s.normal_cdf()),
+        R::Primal::select(independent, u, t.normal_cdf()),
+        scaled_exp(joint_scale, joint_exponent),
+    ];
+    if R::LEVEL == 0 {
+        return gradient.map(R::lift);
+    }
+
+    // Cancel marginal densities in the exponent, before differentiating
+    // a quantile could introduce an infinite tangent. Share mixed entries.
+    let ratio =
+        |k: R::Primal, x: R::Primal, y: R::Primal| scaled_exp(k / w, (x - y) * (x + y) * S::HALF);
+    let uu = ratio(-r, a, s);
+    let vv = ratio(-r, b, t);
+    let uv = ratio(R::Primal::one(), b, s);
+    let inv_variance = (w * w).recip();
+    let cross = |x: R::Primal, y: R::Primal| {
+        scaled_exp(
+            -y * inv_variance * S::from_f64_ieee(INV_SQRT_TAU),
+            -x * x * S::HALF,
+        )
+    };
+    let (ur, vr) = (cross(s, t), cross(t, s));
+    let rr = scaled_exp(joint_scale * ((r + s * t) * inv_variance), joint_exponent);
+    let hessian = [[uu, uv, ur], [uv, vv, vr], [ur, vr, rr]];
+    core::array::from_fn(|i| combine(args, gradient[i], hessian[i]))
 }

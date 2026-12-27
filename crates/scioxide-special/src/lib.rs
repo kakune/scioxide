@@ -48,7 +48,7 @@
 //! | Incomplete gamma and beta, with inverses | [`gamma_p`], [`gamma_q`], [`gamma_p_inv`], [`beta_inc`], [`beta_inc_q`], [`beta_inc_inv`], and `*_log` forms | [8](https://dlmf.nist.gov/8) |
 //! | Factorials, binomials, Stirling, Bernoulli and Euler numbers | [`factorial`], [`binomial`], [`pochhammer`], [`stirling_first_kind`], [`stirling_second_kind`], [`bernoulli`], [`euler`] | [5](https://dlmf.nist.gov/5), [24](https://dlmf.nist.gov/24), [26](https://dlmf.nist.gov/26) |
 //! | Error functions, Dawson, Faddeeva, Voigt | [`erf`], [`erfc`], [`erfcx`], [`erfi`], [`erfinv`], [`erfcinv`], [`dawson`], [`faddeeva`], [`voigt_profile`] | [7](https://dlmf.nist.gov/7) |
-//! | Normal distribution, Owen's T | [`normal_cdf`], [`normal_sf`], [`normal_quantile`], [`normal_isf`], [`normal_log_cdf`], [`normal_interval`], [`normal_log_interval`], [`bivariate_normal_cdf`], [`owens_t`] | [7](https://dlmf.nist.gov/7) |
+//! | Normal distribution, Owen's T | [`normal_cdf`], [`normal_sf`], [`normal_quantile`], [`normal_isf`], [`normal_log_cdf`], [`normal_interval`], [`normal_log_interval`], [`bivariate_normal_cdf`], [`normal_copula_cdf`], [`owens_t`] | [7](https://dlmf.nist.gov/7) |
 //! | Bessel and Hankel functions | [`bessel_j`], [`bessel_y`], [`bessel_i`], [`bessel_k`], [`hankel_1`], [`hankel_2`], and `*_scaled`, `*_derivative` forms | [10](https://dlmf.nist.gov/10) |
 //! | Spherical Bessel and Riccati–Bessel functions | [`spherical_jn`], [`spherical_yn`], [`spherical_in`], [`spherical_kn`], [`riccati_jn`], [`riccati_yn`] | [10.47](https://dlmf.nist.gov/10.47) |
 //! | Airy functions | [`airy_ai`], [`airy_bi`], [`airy_ai_scaled`], [`airy_bi_scaled`] | [9](https://dlmf.nist.gov/9) |
@@ -216,7 +216,7 @@
 //! [`ln_beta`]; [`erfinv`] and [`erfcinv`]; the normal distribution functions
 //! ([`normal_cdf`], [`normal_sf`], their logarithms, [`normal_quantile`] and
 //! [`normal_isf`], [`normal_interval`], [`normal_log_interval`],
-//! [`bivariate_normal_cdf`]) and [`owens_t`]; the factorials, multifactorials and
+//! [`bivariate_normal_cdf`], [`normal_copula_cdf`]) and [`owens_t`], the factorials, multifactorials and
 //! binomial coefficients with their logarithms, the Pochhammer symbols, and
 //! the Bernoulli and Euler numbers; the exponential integrals `E₁` and `Ei`
 //! with their scaled forms, `E₃`, and the arctangent and logarithmic
@@ -259,6 +259,7 @@
 //! | [`backend::lanes_normal_cdf`] on `[−38, 38]` | 8 ulps | — |
 //! | [`normal_interval`] and [`normal_log_interval`] for `m ∈ {0, ±1, ±3, ±8, ±30}`, `0 ≤ h ≤ 40` | 8 and 16 ulps respectively | 1 ulp |
 //! | [`bivariate_normal_cdf`] with thresholds in `[−5, 3]` and `−1 ≤ ρ ≤ 1` | `1e−15` absolute | `1e−15` absolute + 1 ulp |
+//! | [`normal_copula_cdf`] with margins in `[0.125, 0.9999]` and `−1 ≤ ρ ≤ 1` | `1e−15` absolute | `1e−15` absolute + 1 ulp |
 //! | [`expint_e1`], [`expint_ei`], [`expint_en`], [`expint_3`], [`si`], [`ci`], away from zeros | 8 ulps | — |
 //! | [`elliptic_k`], [`elliptic_e`] on `0 ≤ m < 1` | 2 ulps | 1 ulp |
 //! | Carlson integrals, incomplete elliptic integrals, Jacobi elliptic functions | 64 ulps | 64 ulps |
@@ -397,7 +398,10 @@ pub use error_probability::api::{
     erfi_with_options, log_erfc, log_erfc_scoped, log_erfc_with_options,
 };
 
-pub use error_probability::bivariate::{bivariate_normal_cdf, bivariate_normal_cdf_with_options};
+pub use error_probability::bivariate::{
+    bivariate_normal_cdf, bivariate_normal_cdf_with_options, normal_copula_cdf,
+    normal_copula_cdf_with_options,
+};
 pub use error_probability::faddeeva::{
     faddeeva, faddeeva_scoped, faddeeva_with_options, voigt_complex, voigt_complex_scoped,
     voigt_complex_with_options, voigt_profile, voigt_profile_scoped, voigt_profile_with_options,

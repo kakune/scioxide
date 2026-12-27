@@ -170,6 +170,8 @@ fn entries() -> Vec<Entry> {
         normal_log_interval(r::<S>(p[0]),r::<S>(p[1])));
     add!(p, S; "finite thresholds and |rho| <= 1"; |s| point(&[s.linear(-12.0,12.0),s.linear(-12.0,12.0),s.linear(-1.0,1.0)]);
         bivariate_normal_cdf(r::<S>(p[0]),r::<S>(p[1]),r::<S>(p[2])));
+    add!(p, S; "0 <= u,v <= 1 and |rho| <= 1"; |s| point(&[s.probability(),s.probability(),s.linear(-1.0,1.0)]);
+        normal_copula_cdf(r::<S>(p[0]),r::<S>(p[1]),r::<S>(p[2])));
     add!(p, S; "finite real x"; |s| ranged(&[s.linear(-100.0, 100.0)]);
         airy_ai(r::<S>(p[0])); airy_ai_scaled(r::<S>(p[0]));
         airy_bi(r::<S>(p[0])); airy_bi_scaled(r::<S>(p[0]));

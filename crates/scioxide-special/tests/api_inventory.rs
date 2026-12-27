@@ -169,8 +169,9 @@ use scioxide_special::{
     wigner_9j, wright_omega, wright_omega_scoped, wright_omega_with_options,
 };
 use scioxide_special::{
-    bivariate_normal_cdf, bivariate_normal_cdf_with_options, normal_interval,
-    normal_interval_with_options, normal_log_interval, normal_log_interval_with_options,
+    bivariate_normal_cdf, bivariate_normal_cdf_with_options, normal_copula_cdf,
+    normal_copula_cdf_with_options, normal_interval, normal_interval_with_options,
+    normal_log_interval, normal_log_interval_with_options,
 };
 
 use scioxide_special::{

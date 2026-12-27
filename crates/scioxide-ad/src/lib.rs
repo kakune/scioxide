@@ -58,8 +58,8 @@
 //!   results. Items come from any [`BatchData`] source: a slice, `Vec` or array
 //!   table, or a closure through [`BatchDataFn`].
 //! - Normal probabilities: [`Real::erf`], [`Real::erfc`], [`Real::erfcinv`],
-//!   [`Real::normal_pdf`], [`Real::normal_cdf`], [`Real::normal_quantile`], [`normal_interval`]
-//!   and [`bivariate_normal_cdf`].
+//!   [`Real::normal_pdf`], [`Real::normal_cdf`], [`Real::normal_quantile`], [`normal_interval`],
+//!   [`bivariate_normal_cdf`] and [`normal_copula_cdf`].
 //! - Structured operations, valid for every number type: [`dot`], [`gemv_into`],
 //!   [`gemm_into`], [`solve_into`], [`cholesky_into`], [`qr_into`],
 //!   [`least_squares_into`], [`logsumexp`], [`softmax_into`], [`log_softmax_into`],
@@ -129,8 +129,8 @@
 //! switches to hyperbolic functions when the densities nearly coincide.
 //!
 //! Invalid inputs give NaN in the affected lane. Both derivatives of an
-//! inverse are NaN at its infinite endpoints. [`normal_interval`] and
-//! [`bivariate_normal_cdf`] evaluate partials in [`Real::Primal`] and use
+//! inverse are NaN at its infinite endpoints. [`normal_interval`],
+//! [`bivariate_normal_cdf`] and [`normal_copula_cdf`] evaluate partials in [`Real::Primal`] and use
 //! [`Real::combine`], so nested derivatives propagate and `Jet` coefficients
 //! above `c₁` are NaN. The usual product rules apply to undefined partials.
 //!
@@ -312,7 +312,7 @@ pub use complex::ComplexElementary;
 pub use forward::{Dual, Jet, MultiDual, jet, jvp};
 pub use lanes::{LaneMask, Lanes};
 pub use options::{DerivativeMode, JacobianMode, KinkPolicy, NonFinitePolicy};
-pub use probability::{bivariate_normal_cdf, normal_interval};
+pub use probability::{bivariate_normal_cdf, normal_copula_cdf, normal_interval};
 pub use real::{BaseReal, Mask, Real};
 pub use reverse::{
     ExternalRule, HessianOperator, JacobianOperator, Linearization, Tape, TapeOptions, TapeReport,
