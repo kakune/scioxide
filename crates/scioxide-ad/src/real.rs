@@ -205,6 +205,7 @@ macro_rules! declare_binary {
 pub trait Real<S: RealScalar = f64>:
     sealed::Value<Elem = S>
     + sealed::Map<S>
+    + sealed::Reduce<S>
     + sealed::Linear<S>
     + sealed::Loop<S>
     + Copy

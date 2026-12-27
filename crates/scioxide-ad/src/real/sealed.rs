@@ -55,6 +55,23 @@ pub trait Map<S: RealScalar>: Sized {
     ) -> Self;
 }
 
+/// Componentwise and lane-weighted reductions.
+pub trait Reduce<S: RealScalar>: Sized {
+    /// Returns a running sum and its separate rounding residual.
+    fn two_sum(token: Token, a: Self, b: Self) -> (Self, Self);
+    /// Lifts a selected value with the given lane weights.
+    fn extreme<I: Iterator<Item = (Self, Self::Base)> + Clone>(
+        _: Token,
+        _: I,
+        value: Self::Base,
+    ) -> Self
+    where
+        Self: crate::Real<S>,
+    {
+        Self::passive(value)
+    }
+}
+
 /// Lane access of a mask.
 pub trait MaskLanes {
     /// Returns the number of lanes that hold.

@@ -20,12 +20,12 @@ inventory! {
     Real, BaseReal, Mask, TapeValue, BatchFunction, BatchData, ExternalRule, Residual, LoopBody,
     ComplexElementary,
     // Types.
-    Lanes, LaneMask, Dual, MultiDual, Jet, Var, Tape, TapeOptions, TapeRequirements, TapeReport,
+    RealSum, Lanes, LaneMask, Dual, MultiDual, Jet, Var, Tape, TapeOptions, TapeRequirements, TapeReport,
     Linearization, JacobianOperator, HessianOperator, JacobianMode, KinkPolicy, NonFinitePolicy,
     BatchPlan, BatchOptions, BatchOutputs, BatchWorkspace, BatchRequirements, BatchEstimate,
     BatchReduction, BatchMode, DerivativeMode, CheckpointSchedule, CheckpointAction, BatchDataFn,
     // Functions.
-    grad, value_and_grad, jvp, vjp, jacobian, hvp, hessian, jet, dot, gemv_into, gemm_into,
+    min_of, max_of, grad, value_and_grad, jvp, vjp, jacobian, hvp, hessian, jet, dot, gemv_into, gemm_into,
     solve_into, cholesky_into, qr_into, least_squares_into, logsumexp, softmax_into,
     log_softmax_into, implicit_solution_into, checkpointed_loop, batch_mean, batch_mean_and_grad,
     sparse_jacobian, sparse_hessian, normal_interval, bivariate_normal_cdf, normal_copula_cdf,
@@ -53,7 +53,7 @@ fn root_exports(source: &str) -> BTreeSet<&str> {
 fn inventory_lists_every_root_export_once() {
     let listed: BTreeSet<_> = INVENTORY.iter().copied().collect();
     assert_eq!(listed.len(), INVENTORY.len(), "duplicate inventory entry");
-    assert_eq!(listed.len(), 65);
+    assert_eq!(listed.len(), 68);
     let root = root_exports(include_str!("../src/lib.rs"));
     let unlisted: Vec<_> = root.difference(&listed).collect();
     let stale: Vec<_> = listed.difference(&root).collect();

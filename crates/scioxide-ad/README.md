@@ -27,6 +27,7 @@ assert!((reverse.as_slice()[0] - expected).abs() < 1e-15);
 - Reverse mode with reuse: `Tape`, `Linearization`, `JacobianOperator`, `HessianOperator`.
 - Batches: `BatchFunction`, `batch_mean`, `batch_mean_and_grad`, `BatchPlan`, `BatchWorkspace`, `BatchDataFn`.
 - Evaluate stable transforms with `Real::phi_function` and `Real::ln_ratio`.
+- Reduce iterators with `min_of`, `max_of` and `RealSum`, or sum a lane pack with `Lanes::sum_lanes`.
 - Structured operations: `solve_into`, `cholesky_into`, `qr_into`, `least_squares_into`, `logsumexp`, `softmax_into`, `implicit_solution_into`, `checkpointed_loop`, `ExternalRule`, `ComplexElementary`.
 
 Lanes vectorize for the target features of the build: compile with `-C target-cpu=native` (or `x86-64-v3`) for AVX2.

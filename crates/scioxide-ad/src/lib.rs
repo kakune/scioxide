@@ -63,7 +63,9 @@
 //! - Structured operations, valid for every number type: [`dot`], [`gemv_into`],
 //!   [`gemm_into`], [`solve_into`], [`cholesky_into`], [`qr_into`],
 //!   [`least_squares_into`], [`logsumexp`], [`softmax_into`], [`log_softmax_into`],
-//!   [`implicit_solution_into`] and [`checkpointed_loop`]; caller rules through
+//!   [`implicit_solution_into`] and [`checkpointed_loop`].
+//! - Reductions: [`min_of`], [`max_of`], [`RealSum`] and [`Lanes::sum_lanes`].
+//! - Caller rules through
 //!   [`ExternalRule`], [`Real::map_scalar`] and [`Real::combine`]; complex values
 //!   through [`ComplexElementary`].
 //!
@@ -144,6 +146,7 @@
 //! |---|---|---|
 //! | `abs` | `sign x`, 0 at 0 | `x = 0` |
 //! | `min`, `max` | 1 for the returned operand, ½ each at a tie; 0 for a NaN operand | `a = b` |
+//! | `min_of`, `max_of` | `1/k` for each of the `k` tied extrema | active extremum with `k > 1` |
 //! | `floor`, `ceil`, `round`, `trunc`, `signum` | 0 | integers, half-integers (`round`), non-zero integers (`trunc`), 0 (`signum`) |
 //! | `fract`, `%` | 1; `(1, −trunc(a/b))`, `(1, −(q − ½·sign q))` at `a/b = q` | `x` or `a/b` a non-zero integer |
 //! | `hypot`, `atan2` | `(0, 0)` at the origin | the origin; for `atan2` also `a = 0`, `b < 0` |
@@ -173,7 +176,8 @@
 //! unary statement with a constant partial; `x·y` records both operands as partials;
 //! elementary functions record their partial, except `floor`, `ceil`, `round`,
 //! `trunc` and `signum`, which return passive values and record nothing (their
-//! kinks are still counted); `dot` and `combine` record one statement. `select` and
+//! kinks are still counted). `dot`, `combine` and extrema of
+//! precomputed active values each record one statement. `select` and
 //! `gather` return the chosen `Var` on scalar tapes and record nothing; on lane
 //! tapes `select` records one statement when the lanes choose different sides and
 //! `gather` one statement when an entry is active. `solve_into`,
@@ -297,6 +301,7 @@ mod lanes;
 mod options;
 mod probability;
 mod real;
+mod reduce;
 mod reverse;
 mod rules;
 mod scalar;
@@ -315,6 +320,7 @@ pub use lanes::{LaneMask, Lanes};
 pub use options::{DerivativeMode, JacobianMode, KinkPolicy, NonFinitePolicy};
 pub use probability::{bivariate_normal_cdf, normal_copula_cdf, normal_interval};
 pub use real::{BaseReal, Mask, Real};
+pub use reduce::{RealSum, max_of, min_of};
 pub use reverse::{
     ExternalRule, HessianOperator, JacobianOperator, Linearization, Tape, TapeOptions, TapeReport,
     TapeRequirements, TapeValue, Var, grad, hessian, hvp, jacobian, sparse_hessian,

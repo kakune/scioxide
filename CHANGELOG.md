@@ -16,6 +16,7 @@ Breaking changes increment the minor version before 1.0; compatible additions an
 - `scioxide-core` adds real and complex scalar φ-functions through order six, batched real derivatives and a stable real logarithm of a ratio.
 - `scioxide-ad` differentiates φ-functions and logarithmic ratios and exposes the total derivative order as `Real::ORDER`.
 - Distributions, parabolic cylinder functions and statistics reuse the stable scalar kernels.
+- `scioxide-ad` adds iterator-based extrema with equal weights at ties, mergeable compensated sums and horizontal lane summation.
 
 ## [0.1.0]
 
