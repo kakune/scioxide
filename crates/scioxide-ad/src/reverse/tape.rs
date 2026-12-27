@@ -836,7 +836,7 @@ impl<V: TapeValue> Tape<V> {
         self.clean = false;
         sweep::tangent(
             &self.recording,
-            Counts::default(),
+            self.recording.inputs + 1,
             self.recording.counts.words,
             &mut self.work,
             &mut self.call_work,

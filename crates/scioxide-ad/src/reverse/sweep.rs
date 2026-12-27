@@ -123,11 +123,6 @@ fn add<V: TapeValue>(work: &mut [V], slot: usize, update: V) {
     }
 }
 
-#[inline(always)]
-fn read<V: TapeValue>(work: &[V], slot: usize) -> V {
-    work.get(slot).copied().unwrap_or_else(V::zero)
-}
-
 fn short_scratch() -> SciOxideError {
     SciOxideError::accounting_invariant("call scratch shorter than the recording needs", None)
 }
@@ -245,11 +240,11 @@ pub(crate) fn reverse<V: TapeValue, C: Columns<V>>(
     context.check()
 }
 
-/// Sweeps the statements of words `start.words..end` forward, writing the tangent
-/// of each statement. The caller seeds the inputs and the constant slot.
+/// Propagates tangents after the constant and independent inputs, which
+/// the caller has seeded. These words consume no partials.
 pub(crate) fn tangent<V: TapeValue, C: Columns<V>>(
     columns: &C,
-    start: Counts,
+    start: usize,
     end: usize,
     work: &mut [V],
     call_work: &mut [V],
@@ -257,10 +252,11 @@ pub(crate) fn tangent<V: TapeValue, C: Columns<V>>(
 ) -> Result<(), SciOxideError> {
     context.check()?;
     let mut cursor = Cursor {
-        full: start.full,
-        scalars: start.scalars,
+        full: 0,
+        scalars: 0,
     };
-    let mut index = start.words;
+    let work = &mut work[..end];
+    let mut index = start;
     let mut since_check = 0;
     while index < end {
         since_check += 1;
@@ -273,19 +269,12 @@ pub(crate) fn tangent<V: TapeValue, C: Columns<V>>(
             0 => {}
             1 => {
                 let partial = cursor.next(columns, word.kind0());
-                let value = partial.apply(read(work, word.slot0()));
-                if let Some(target) = work.get_mut(index) {
-                    *target = value;
-                }
+                work[index] = partial.apply(work[word.slot0()]);
             }
             2 => {
                 let left = cursor.next(columns, word.kind0());
                 let right = cursor.next(columns, word.kind1());
-                let value =
-                    left.apply(read(work, word.slot0())) + right.apply(read(work, word.slot1()));
-                if let Some(target) = work.get_mut(index) {
-                    *target = value;
-                }
+                work[index] = left.apply(work[word.slot0()]) + right.apply(work[word.slot1()]);
             }
             _ => {
                 let count = word.count();
@@ -312,7 +301,7 @@ pub(crate) fn tangent<V: TapeValue, C: Columns<V>>(
                         }
                         for (k, tangent) in input_tangents.iter_mut().enumerate() {
                             check_arguments(k, context)?;
-                            *tangent = read(work, Word(columns.word(index + 1 + k)).slot0());
+                            *tangent = work[Word(columns.word(index + 1 + k)).slot0()];
                         }
                         let (input_values, output_values) = values.split_at(inputs);
                         call.pushforward(
@@ -323,9 +312,7 @@ pub(crate) fn tangent<V: TapeValue, C: Columns<V>>(
                         )?;
                         for (k, &tangent) in output_tangents.iter().enumerate() {
                             check_arguments(k, context)?;
-                            if let Some(target) = work.get_mut(copy + 1 + k) {
-                                *target = tangent;
-                            }
+                            work[copy + 1 + k] = tangent;
                         }
                         Ok(call.saved_len())
                     })?;
@@ -336,11 +323,9 @@ pub(crate) fn tangent<V: TapeValue, C: Columns<V>>(
                         check_arguments(k, context)?;
                         let argument = Word(columns.word(index + 1 + k));
                         let partial = cursor.next(columns, argument.kind0());
-                        sum += partial.apply(read(work, argument.slot0()));
+                        sum += partial.apply(work[argument.slot0()]);
                     }
-                    if let Some(target) = work.get_mut(copy) {
-                        *target = sum;
-                    }
+                    work[copy] = sum;
                 }
                 index = copy;
             }

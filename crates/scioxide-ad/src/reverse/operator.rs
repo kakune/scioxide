@@ -7,7 +7,7 @@ use scioxide_core::{
     SciOxideError,
 };
 
-use super::recorder::{Counts, Recording};
+use super::recorder::Recording;
 use super::{Tape, Var, sweep};
 use crate::Dual;
 
@@ -115,7 +115,7 @@ impl<S: RealScalar> LinearOperator<S> for JacobianOperator<'_, S> {
         work[1..=input.len()].copy_from_slice(input);
         sweep::tangent(
             self.recording,
-            Counts::default(),
+            self.recording.inputs + 1,
             self.recording.counts.words,
             work,
             call_work,

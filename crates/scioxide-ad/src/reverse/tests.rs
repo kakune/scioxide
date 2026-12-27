@@ -125,7 +125,7 @@ fn the_word_limit_is_a_resource_limit() {
 #[test]
 fn cancellation_is_polled_inside_long_extended_statements() {
     use super::call::Call;
-    use super::recorder::{Columns, Counts, Recording};
+    use super::recorder::{Columns, Recording};
     use core::cell::Cell;
     use scioxide_core::CancellationToken;
     struct CancelAfterReads<'a> {
@@ -179,7 +179,7 @@ fn cancellation_is_polled_inside_long_extended_statements() {
         } else {
             super::sweep::tangent(
                 &columns,
-                Counts::default(),
+                tape.recording.inputs + 1,
                 tape.recording.counts.words,
                 &mut work,
                 &mut [],
