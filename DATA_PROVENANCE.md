@@ -41,8 +41,24 @@ An independent reference is a correctness check; it is not a certified error bou
 `scioxide-special/tests/data/probability_regions.tsv` stores exact IEEE input bits and independently rounded results from mpmath 1.3.0.
 The interval references use complementary error functions at 400 and 500 decimal digits, retaining the supplied half-width before forming the endpoints.
 The bivariate references integrate the conditional normal probability against the marginal density at 48 and 72 decimal digits, splitting around the conditional transition.
+The Gaussian copula references use the same integral after applying `√2 erfinv(2p−1)` to each exact binary input probability.
+They cover margins from 0.125 to 0.9999 and correlations from −1 to 1, including adjacent values at perfect correlation.
+Both joint CDFs allow an absolute error of `1e−15` plus one ulp for binary32 rounding.
 The two precisions agree after rounding for every stored result.
 The lane tests also use the existing `special_oracle.tsv`, `erfc_reference.tsv`, `probability_normal.tsv` and `probability_normal_boundaries.tsv` references.
+
+The checks in `scioxide-ad/tests/probability.rs` use mpmath 1.3.0 at 100 decimal digits with exact binary32 and binary64 inputs.
+They cover differentiation at `1/4`, density values through `|x| = 37` and sums and differences of endpoint densities at centers 8 and 30 with half-widths from `2⁻⁶⁰` to 10.1.
+The tail checks allow `8ε` relative error for normal results, with `ε = 2⁻²³` for binary32 and `ε = 2⁻⁵²` for binary64.
+For two quantiles at probability 0.2, conditional integration gives the joint CDF and the conditional CDF and joint density give the partials at correlations 0 and ±0.5.
+The comparison allows `1e−15` absolute error for the CDF and `32ε` relative error for the partials.
+
+The interval Hessian references use endpoint density derivatives evaluated at 110 decimal digits for centers 0.5, 2 and 8 and half-widths `2⁻⁶⁰` and `1e−16`.
+The copula derivative references use mpmath 1.3.0 at 420 decimal digits to invert exact IEEE probabilities as small as `1e−315` before evaluating the conditional CDFs and their derivatives.
+The comparison allows `32ε` relative error for the interval Hessian and ordinary copula derivatives.
+Quantile errors grow in proportion to the squared score in density ratios, so the tail Hessian checks allow `8192ε` for binary64 and `512ε` for binary32.
+
+The KDE box tests in `scioxide-stats` compare logarithms of complementary error function differences at thresholds from 40 to infinity and their reflections, evaluated with the same precision and an `8ε` relative tolerance.
 
 The inverse lane kernels share the existing Boost.Math rational coefficients under BSL-1.0.
 The central `erf` approximation retains the original Cephes attribution.

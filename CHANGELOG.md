@@ -5,6 +5,15 @@ Breaking changes increment the minor version before 1.0; compatible additions an
 
 ## [Unreleased]
 
+- `scioxide-special` adds fixed-width SIMD kernels for `erf`, `erfc`, `erfcinv`, the normal CDF and its quantile.
+  The scalar and SIMD normal quantiles both return positive zero at the median.
+- `scioxide-special` adds stable interval and log-interval probabilities, a deterministic bivariate normal CDF and a Gaussian copula CDF.
+  All four accept `ProbabilityOptions` in their detailed forms.
+- `scioxide-ad` adds error functions, the standard normal density, CDF and quantile on `Real`, and derivatives of interval, bivariate normal and Gaussian copula probabilities.
+  The interval rule retains narrow-bin curvature and supports infinite limits.
+  The copula computes first and second partials directly in the marginal probabilities.
+- `scioxide-random` and `scioxide-stats` use the shared normal interval calculations for the studentized range, Dunnett comparisons and Gaussian KDE integration.
+
 ## [0.1.0]
 
 Initial public release of the 19 SciOxide numerical computing crates.
