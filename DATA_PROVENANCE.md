@@ -36,6 +36,20 @@ Copied inputs, coefficient tables and source adaptations retain their own condit
 Source versions, precision, domains and comparison conventions remain in the fixture headers and consuming tests.
 An independent reference is a correctness check; it is not a certified error bound unless the specific fixture and test state one.
 
+### Normal probabilities
+
+`scioxide-special/tests/data/probability_regions.tsv` stores exact IEEE input bits and independently rounded results from mpmath 1.3.0.
+The interval references use complementary error functions at 400 and 500 decimal digits, retaining the supplied half-width before forming the endpoints.
+The bivariate references integrate the conditional normal probability against the marginal density at 48 and 72 decimal digits, splitting around the conditional transition.
+The two precisions agree after rounding for every stored result.
+The lane tests also use the existing `special_oracle.tsv`, `erfc_reference.tsv`, `probability_normal.tsv` and `probability_normal_boundaries.tsv` references.
+
+The inverse lane kernels share the existing Boost.Math rational coefficients under BSL-1.0.
+The central `erf` approximation retains the original Cephes attribution.
+The scaled tail polynomial and Gauss–Legendre nodes and weights were computed independently from their definitions at 100 decimal digits.
+The new reference values and independently generated coefficients use the repository's MIT OR Apache-2.0 license.
+See the [special-function notices](crates/scioxide-special/THIRD_PARTY_NOTICES.md) for the source adaptations.
+
 ## Reproducing the MGH problem definitions
 
 `scripts/generators/mgh_models.py` constructs all 52 executable residual models in `crates/scioxide-optimize/tests/data/mgh.json` from explicit mathematical formulas.

@@ -602,7 +602,7 @@ fn normal_erfcx_value<S: RealScalar>(x: S) -> Result<S, SciOxideError> {
 // The product residual retains the exact exponent of the original normal input;
 // the rounded erfcx argument only affects a slowly varying factor.
 #[inline]
-fn normal_half_square(x: f64) -> Result<Wide, SciOxideError> {
+pub(super) fn normal_half_square(x: f64) -> Result<Wide, SciOxideError> {
     let square = crate::support::wide::two_product(x * 0.5, x);
     check_finite(square.hi)?;
     Ok(square)

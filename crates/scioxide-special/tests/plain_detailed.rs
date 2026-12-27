@@ -37,7 +37,8 @@ const CONDITIONS: [&str; 7] = [
     include_str!("data/legendre_conditions.tsv"),
     include_str!("data/special_conditions.tsv"),
 ];
-const SCALAR_FUNCTION: [&str; 6] = [
+const SCALAR_FUNCTION: [&str; 7] = [
+    include_str!("data/probability_regions.tsv"),
     include_str!("data/probability_conditioned.tsv"),
     include_str!("data/probability_inverse.tsv"),
     include_str!("data/probability_normal.tsv"),
@@ -1065,6 +1066,27 @@ where
         ["probability:log_erfc"],
         |a| log_erfc(r(a[0])),
         log_erfc_with_options
+    );
+    pair!(
+        inputs,
+        counts,
+        ["normal_interval"],
+        |a| normal_interval(r(a[0]), r(a[1])),
+        normal_interval_with_options
+    );
+    pair!(
+        inputs,
+        counts,
+        ["normal_log_interval"],
+        |a| normal_log_interval(r(a[0]), r(a[1])),
+        normal_log_interval_with_options
+    );
+    pair!(
+        inputs,
+        counts,
+        ["bivariate_normal_cdf"],
+        |a| bivariate_normal_cdf(r(a[0]), r(a[1]), r(a[2])),
+        bivariate_normal_cdf_with_options
     );
     pair!(
         inputs,
@@ -2891,7 +2913,7 @@ fn plain_values_equal_detailed_values_on_oracle_inputs() {
         })
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(tally.rows.len(), 241, "registered operations");
+    assert_eq!(tally.rows.len(), 244, "registered operations");
 }
 
 /// Builds the plan for the largest doubled momentum in `twice_j`.
