@@ -707,12 +707,12 @@ impl<V: TapeValue> Tape<V> {
         };
         self.report.recorded_twice = twice;
         self.report.words = self.counts.words;
+        // A warm tape satisfies its own requirements. Count the retained
+        // storage once, including any growth or a partially failed reservation.
+        let outcome =
+            outcome.and_then(|()| self.reserve_variables(self.point_len + self.output_slots.len()));
         self.report.reserved_bytes = self.reserved_bytes();
         outcome?;
-        // A warm tape satisfies its own requirements: both variable vectors hold the
-        // inputs and outputs of the recording.
-        self.reserve_variables(self.point_len + self.output_slots.len())?;
-        self.report.reserved_bytes = self.reserved_bytes();
         let faults = self.faults;
         if faults & WORD_LIMIT != 0 {
             return Err(SciOxideError::resource_limit(
@@ -860,7 +860,15 @@ impl<V: TapeValue> Tape<V> {
         };
         // Dirty until the caller clears the input adjoints, also if a rule panics.
         self.clean = false;
-        sweep::reverse(&frozen, *counts, 0, work, call_work, context)
+        // The constant and the independent inputs have no arguments to update.
+        sweep::reverse(
+            &frozen,
+            *counts,
+            self.point_len + 1,
+            work,
+            call_work,
+            context,
+        )
     }
 
     /// Sweeps the whole recording forward after the caller seeded `work`.

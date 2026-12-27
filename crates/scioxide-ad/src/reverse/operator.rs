@@ -168,7 +168,7 @@ impl<S: RealScalar> AdjointOperator<S> for JacobianOperator<'_, S> {
         sweep::reverse(
             &frozen,
             self.tape.counts,
-            0,
+            self.tape.point_len + 1,
             work,
             call_work,
             ExecutionContext::sequential(),
