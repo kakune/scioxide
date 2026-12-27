@@ -63,9 +63,13 @@
 //! - Structured operations, valid for every number type: [`dot`], [`gemv_into`],
 //!   [`gemm_into`], [`solve_into`], [`cholesky_into`], [`qr_into`],
 //!   [`least_squares_into`], [`logsumexp`], [`softmax_into`], [`log_softmax_into`],
-//!   [`implicit_solution_into`] and [`checkpointed_loop`]; caller rules through
-//!   [`ExternalRule`], [`Real::map_scalar`] and [`Real::combine`]; complex values
-//!   through [`ComplexElementary`].
+//!   [`implicit_solution_into`], [`differentiate_root`], [`differentiate_solution_into`]
+//!   and [`checkpointed_loop`].
+//! - Reductions: [`min_of`], [`max_of`], [`RealSum`] and [`Lanes::sum_lanes`].
+//! - Caller rules through
+//!   [`ExternalRule`], [`Real::map_scalar`], [`Real::map_scalars`],
+//!   [`Real::from_second_order`] and [`Real::combine`].
+//! - Complex values through [`ComplexElementary`].
 //!
 //! # Rules and conventions
 //!
@@ -79,7 +83,7 @@
 //! base comparisons. The fourteen stable transforms (`softplus` … `tan_degrees`)
 //! take their value from the `scioxide_core` kernels (NaN on a kernel error) and
 //! their first and second derivatives from formulas evaluated in `f64`. The binary
-//! `logaddexp`, `xlogy`, `xlog1py` and `powm1` take their value from kernels too,
+//! [`Real::ln_ratio`], `logaddexp`, `xlogy`, `xlog1py` and `powm1` take their value from kernels too,
 //! so a kernel error is NaN where IEEE arithmetic would give a limit:
 //! `powm1(0, y < 0)`, `powm1(∞, 0)` and `logaddexp(∞, ∞)` are NaN. `Sum` of a
 //! number type starts from `−0`, as `f64`'s does, so an empty `Iterator::sum` is
@@ -87,8 +91,10 @@
 //! empty input. `Jet`
 //! computes coefficients by Taylor recurrences in `V` arithmetic; `atan2` and
 //! `combine` retain coefficients through `c₁`, and `exprel`, `sinc`, `sincpi` and
-//! `map_scalar` through `c₂`; coefficients above those orders are NaN; [`implicit_solution_into`] builds its
-//! result with `combine` too.
+//! [`Real::phi_function`] (positive orders), `map_scalar` and `map_scalars` through
+//! `c₂`. Coefficients above those orders are NaN. [`implicit_solution_into`] builds its
+//! result with `combine` too. [`differentiate_solution_into`] uses a supplied
+//! Jacobian and supports all orders of the residual.
 //!
 //! **Products.** [`Real::azmul`] is the absolute-zero product: `a·b`, except that
 //! an exactly zero operand gives `+0`. Tape sweeps use it for every update, and
@@ -143,6 +149,7 @@
 //! |---|---|---|
 //! | `abs` | `sign x`, 0 at 0 | `x = 0` |
 //! | `min`, `max` | 1 for the returned operand, ½ each at a tie; 0 for a NaN operand | `a = b` |
+//! | `min_of`, `max_of` | `1/k` for each of the `k` tied extrema | active extremum with `k > 1` |
 //! | `floor`, `ceil`, `round`, `trunc`, `signum` | 0 | integers, half-integers (`round`), non-zero integers (`trunc`), 0 (`signum`) |
 //! | `fract`, `%` | 1; `(1, −trunc(a/b))`, `(1, −(q − ½·sign q))` at `a/b = q` | `x` or `a/b` a non-zero integer |
 //! | `hypot`, `atan2` | `(0, 0)` at the origin | the origin; for `atan2` also `a = 0`, `b < 0` |
@@ -161,18 +168,20 @@
 //!
 //! # Tapes
 //!
-//! A [`Tape`] holds plain vectors: `u64` statement words (one per statement of at
-//! most two arguments, more for `dot`, `combine`, lane `gather` and call
-//! statements), full and scalar partial columns, an adjoint per word and a call
-//! table. A transform builds
-//! a recorder on its stack whose columns are cell views of those vectors, so
+//! A [`Tape`] holds vectors of `u64` statement words, full and scalar partials,
+//! one adjoint per word and a call table. Unary and binary statements use one
+//! word. For `combine` and extrema only active arguments count toward the arity.
+//! Three or more require one word each plus two headers. `dot`, lane `gather`
+//! and calls also use extended statements.
+//! A transform builds a recorder on its stack with cell views of those vectors, so
 //! operators on [`Var`] append statements through shared references; there is no
 //! thread-local or global state. An operation whose operands are all passive
 //! records nothing; `x ± c` keeps the slot of `x`; `−x`, `x·c` and `x/c` record a
 //! unary statement with a constant partial; `x·y` records both operands as partials;
 //! elementary functions record their partial, except `floor`, `ceil`, `round`,
 //! `trunc` and `signum`, which return passive values and record nothing (their
-//! kinks are still counted); `dot` and `combine` record one statement. `select` and
+//! kinks are still counted). `dot`, `combine`, `map_scalars` and extrema of
+//! precomputed active values each record one statement. `select` and
 //! `gather` return the chosen `Var` on scalar tapes and record nothing; on lane
 //! tapes `select` records one statement when the lanes choose different sides and
 //! `gather` one statement when an entry is active. `solve_into`,
@@ -296,9 +305,11 @@ mod lanes;
 mod options;
 mod probability;
 mod real;
+mod reduce;
 mod reverse;
 mod rules;
 mod scalar;
+mod second_order;
 mod stable;
 mod structured;
 mod support;
@@ -314,13 +325,15 @@ pub use lanes::{LaneMask, Lanes};
 pub use options::{DerivativeMode, JacobianMode, KinkPolicy, NonFinitePolicy};
 pub use probability::{bivariate_normal_cdf, normal_copula_cdf, normal_interval};
 pub use real::{BaseReal, Mask, Real};
+pub use reduce::{RealSum, max_of, min_of};
 pub use reverse::{
     ExternalRule, HessianOperator, JacobianOperator, Linearization, Tape, TapeOptions, TapeReport,
     TapeRequirements, TapeValue, Var, grad, hessian, hvp, jacobian, sparse_hessian,
     sparse_jacobian, value_and_grad, vjp,
 };
+pub use second_order::SecondOrder;
 pub use structured::{
-    LoopBody, Residual, checkpointed_loop, cholesky_into, dot, gemm_into, gemv_into,
-    implicit_solution_into, least_squares_into, log_softmax_into, logsumexp, qr_into, softmax_into,
-    solve_into,
+    LoopBody, Residual, checkpointed_loop, cholesky_into, differentiate_root,
+    differentiate_solution_into, dot, gemm_into, gemv_into, implicit_solution_into,
+    least_squares_into, log_softmax_into, logsumexp, qr_into, softmax_into, solve_into,
 };

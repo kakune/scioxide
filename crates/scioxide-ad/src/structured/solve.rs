@@ -142,6 +142,50 @@ impl<S: RealScalar> Factor<S> {
         }
     }
 
+    /// Applies the fixed base factors to one active column. No derivative
+    /// matrix is formed and a tape never has to factor the matrix again.
+    pub(super) fn solve_passive<R: Real<S>>(&self, x: &mut [R]) {
+        if self.lanes == 1 {
+            self.substitute(0, x, false);
+            return;
+        }
+        let n = self.order;
+        // Each lane can have a different permutation. The nontrivial
+        // swaps for a given pivot operate on disjoint sets of lanes.
+        for k in 0..n {
+            if self.pivots.chunks_exact(n).all(|p| p[k] == k) {
+                continue;
+            }
+            for p in k + 1..n {
+                let mask = R::Base::from_fn(|lane| {
+                    if self.pivots[lane * n + k] == p {
+                        S::ONE
+                    } else {
+                        S::ZERO
+                    }
+                })
+                .gt(R::Base::zero());
+                let (a, b) = (x[k], x[p]);
+                x[k] = R::select(mask, b, a);
+                x[p] = R::select(mask, a, b);
+            }
+        }
+        let entry = |i: usize, j: usize| R::Base::from_fn(|lane| self.lu[(lane * n + i) * n + j]);
+        for i in 0..n {
+            for j in 0..i {
+                let update = x[j] * R::passive(entry(i, j));
+                x[i] -= update;
+            }
+        }
+        for i in (0..n).rev() {
+            for j in i + 1..n {
+                let update = x[j] * R::passive(entry(i, j));
+                x[i] -= update;
+            }
+            x[i] = x[i].div_passive(Token(()), entry(i, i));
+        }
+    }
+
     /// Solves in place for base values, one lane at a time.
     pub(crate) fn solve_base<B: BaseReal<S>>(
         &self,
@@ -222,6 +266,14 @@ pub(crate) fn subtract_product<S: RealScalar, V: Real<S>>(
 }
 
 impl<S: RealScalar, V: Real<S>> sealed::Linear<S> for Dual<V> {
+    #[inline]
+    fn div_passive(self, token: Token, pivot: <Self as Real<S>>::Base) -> Self {
+        Self::new(
+            self.value().div_passive(token, pivot),
+            self.derivative().div_passive(token, pivot),
+        )
+    }
+
     fn solve_factored(
         token: Token,
         factor: &Factor<S>,
@@ -313,6 +365,14 @@ pub fn solve_into<S: RealScalar, R: Real<S>>(
 }
 
 impl<S: RealScalar, V: Real<S>, const N: usize> sealed::Linear<S> for crate::MultiDual<V, N> {
+    #[inline]
+    fn div_passive(self, token: Token, pivot: <Self as Real<S>>::Base) -> Self {
+        Self::new(
+            self.value().div_passive(token, pivot),
+            self.gradient().map(|d| d.div_passive(token, pivot)),
+        )
+    }
+
     fn solve_factored(
         token: Token,
         factor: &Factor<S>,
@@ -358,6 +418,11 @@ impl<S: RealScalar, V: Real<S>, const N: usize> sealed::Linear<S> for crate::Mul
 }
 
 impl<S: RealScalar, V: Real<S>, const N: usize> sealed::Linear<S> for crate::Jet<V, N> {
+    #[inline]
+    fn div_passive(self, token: Token, pivot: <Self as Real<S>>::Base) -> Self {
+        Self::new(self.coefficients().map(|c| c.div_passive(token, pivot)))
+    }
+
     fn solve_factored(
         token: Token,
         factor: &Factor<S>,

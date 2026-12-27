@@ -3,7 +3,7 @@
 use core::iter::{Product, Sum};
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Rem, Sub, SubAssign};
 
-use scioxide_core::{RealScalar, SciOxideError};
+use scioxide_core::RealScalar;
 
 use super::apply;
 use crate::Real;
@@ -102,6 +102,22 @@ impl<V: sealed::Value> sealed::Value for Dual<V> {
 }
 
 impl<S: RealScalar, V: Real<S>> sealed::Map<S> for Dual<V> {
+    #[inline]
+    fn combine_matched(
+        _: Token,
+        arguments: &[Self],
+        value: <Self as Real<S>>::Primal,
+        partials: &[<Self as Real<S>>::Primal],
+    ) -> Self {
+        let derivative = arguments
+            .iter()
+            .zip(partials)
+            .fold(V::constant(S::NEG_ZERO), |sum, (argument, &partial)| {
+                sum + partial.azmul(argument.derivative)
+            });
+        Self::new(value, derivative)
+    }
+
     #[inline]
     fn map_all(token: Token, x: Self, rule: &mut impl sealed::Rule<S>) -> [Self; 3] {
         let [f0, f1, f2] = V::map_all(token, x.value, rule);
@@ -304,6 +320,7 @@ impl<S: RealScalar, V: Real<S>> Real<S> for Dual<V> {
     type Mask = V::Mask;
     const LANES: usize = V::LANES;
     const LEVEL: usize = V::LEVEL + 1;
+    const ORDER: usize = V::ORDER + 1;
 
     #[inline(always)]
     fn constant(value: S) -> Self {
@@ -361,16 +378,5 @@ impl<S: RealScalar, V: Real<S>> Real<S> for Dual<V> {
             self.value.azmul(other.value),
             self.derivative.azmul(other.value) + self.value.azmul(other.derivative),
         )
-    }
-
-    fn combine(arguments: &[Self], value: V, partials: &[V]) -> Result<Self, SciOxideError> {
-        crate::support::check_len(partials.len(), arguments.len())?;
-        let derivative = arguments
-            .iter()
-            .zip(partials)
-            .fold(V::constant(S::NEG_ZERO), |sum, (argument, &partial)| {
-                sum + partial.azmul(argument.derivative)
-            });
-        Ok(Self::new(value, derivative))
     }
 }

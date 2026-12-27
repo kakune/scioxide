@@ -3,7 +3,7 @@
 use core::iter::{Product, Sum};
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Rem, Sub, SubAssign};
 
-use scioxide_core::{RealScalar, SciOxideError};
+use scioxide_core::RealScalar;
 
 use super::series;
 use crate::Real;
@@ -49,9 +49,10 @@ use crate::real::sealed::{self, Token};
 /// exponent a zero base gives NaN above `c₁`. For a nested `V` these zero-base
 /// cases need every component of `x₀` and `y₀` to be zero or constant; otherwise a
 /// coefficient can be NaN. `atan2` and [`Real::combine`] are
-/// exact to first order and `exprel`, `sinc`, `sincpi`, [`Real::map_scalar`]
-/// and the unary [normal probability rules](crate#normal-probabilities) to
-/// second order. Higher coefficients are NaN.
+/// exact to first order and `exprel`, `sinc`, `sincpi`, [`Real::phi_function`] for
+/// positive orders, [`Real::map_scalar`], [`Real::map_scalars`] and the unary
+/// [normal probability rules](crate#normal-probabilities) to second order.
+/// Higher coefficients are NaN.
 ///
 /// # Accuracy
 ///
@@ -127,6 +128,20 @@ impl<V: sealed::Value, const N: usize> sealed::Value for Jet<V, N> {
 }
 
 impl<S: RealScalar, V: Real<S>, const N: usize> sealed::Map<S> for Jet<V, N> {
+    #[inline]
+    fn combine_matched(
+        _: Token,
+        arguments: &[Self],
+        value: <Self as Real<S>>::Primal,
+        partials: &[<Self as Real<S>>::Primal],
+    ) -> Self {
+        Self::new(series::combine(
+            arguments.iter().map(|argument| argument.coefficients),
+            value,
+            partials,
+        ))
+    }
+
     #[inline]
     fn map_all(token: Token, x: Self, rule: &mut impl sealed::Rule<S>) -> [Self; 3] {
         let derivatives = V::map_all(token, x.coefficients[0], rule);
@@ -349,7 +364,7 @@ macro_rules! jet_unary_methods {
 
 macro_rules! jet_unary_method {
     (exprel, $x:ident) => {
-        crate::rules::stable($x, crate::stable::Stable::Exprel)
+        $x.phi_function(1)
     };
     (sinc, $x:ident) => {
         crate::rules::stable($x, crate::stable::Stable::Sinc)
@@ -442,6 +457,7 @@ impl<S: RealScalar, V: Real<S>, const N: usize> Real<S> for Jet<V, N> {
     type Mask = V::Mask;
     const LANES: usize = V::LANES;
     const LEVEL: usize = V::LEVEL + 1;
+    const ORDER: usize = V::ORDER + (N - 1);
 
     #[inline(always)]
     fn constant(value: S) -> Self {
@@ -529,6 +545,10 @@ impl<S: RealScalar, V: Real<S>, const N: usize> Real<S> for Jet<V, N> {
         Self::new(series::log(&self.coefficients, &other.coefficients))
     }
     #[inline]
+    fn ln_ratio(self, other: Self) -> Self {
+        Self::new(series::ln_ratio(&self.coefficients, &other.coefficients))
+    }
+    #[inline]
     fn logaddexp(self, other: Self) -> Self {
         Self::new(series::logaddexp(&self.coefficients, &other.coefficients))
     }
@@ -568,14 +588,5 @@ impl<S: RealScalar, V: Real<S>, const N: usize> Real<S> for Jet<V, N> {
     #[inline]
     fn azmul(self, other: Self) -> Self {
         Self::new(series::azmul(&self.coefficients, &other.coefficients))
-    }
-
-    fn combine(arguments: &[Self], value: V, partials: &[V]) -> Result<Self, SciOxideError> {
-        crate::support::check_len(partials.len(), arguments.len())?;
-        Ok(Self::new(series::combine(
-            arguments.iter().map(|argument| argument.coefficients),
-            value,
-            partials,
-        )))
     }
 }

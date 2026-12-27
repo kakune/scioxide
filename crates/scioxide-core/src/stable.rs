@@ -755,6 +755,56 @@ pub fn exprel<T: crate::NumericScalar>(x: T) -> Result<T, SciOxideError> {
     scalar_dispatch!(unary T, x,  real_exprel, crate::stable_complex::exprel)
 }
 
+/// Computes `ln(a/b)` for positive finite numbers, retaining differences near equality.
+///
+/// Uses `ln_1p((a − b)/b)` when `1/2 ≤ a/b ≤ 2`, where the subtraction is exact.
+/// Otherwise it takes the logarithm of the quotient if normal, or the difference
+/// of the logarithms outside the normal range. Evaluation uses binary64, constant
+/// time and no allocation. Near equality the only rounding before the
+/// logarithm is the division, with relative error at most half a binary64
+/// epsilon. The logarithm follows the [crate accuracy contract](crate).
+///
+/// # Errors
+///
+/// - `NonFinite` for a non-finite input.
+/// - `DomainError` for a nonpositive `a` or `b`.
+///
+/// # Examples
+///
+/// ```
+/// let x = scioxide_core::ln_ratio(f64::MAX, f64::MIN_POSITIVE)?;
+/// assert!((x - 1418.179131425648).abs() < 5e-13);
+/// # Ok::<(), scioxide_core::SciOxideError>(())
+/// ```
+///
+/// # References
+///
+/// P. H. Sterbenz, *Floating-Point Computation*, 1974, Theorem 4.3.
+#[inline]
+pub fn ln_ratio<S: RealScalar>(a: S, b: S) -> Result<S, SciOxideError> {
+    let (a, b) = (input(a)?, input(b)?);
+    if a <= 0.0 {
+        return Err(domain(crate::argument!("a")));
+    }
+    if b <= 0.0 {
+        return Err(domain(crate::argument!("b")));
+    }
+    let delta = a - b;
+    // Compare the difference to avoid overflowing 2*b or halving a subnormal.
+    // MAX * MIN_POSITIVE < 4, so only for a < 4 can the quotient be subnormal.
+    // Scaling such an a by 1/MIN_POSITIVE is exact, even for subnormals.
+    let value = if -delta <= a && delta <= b {
+        RealScalar::ln_1p(delta / b)
+    } else if (b < 1.0 && a > S::MAX.into_f64() * b)
+        || (a < 4.0 && a / S::MIN_POSITIVE.into_f64() < b)
+    {
+        RealScalar::ln(a) - RealScalar::ln(b)
+    } else {
+        RealScalar::ln(a / b)
+    };
+    Ok(S::from_f64_ieee(value))
+}
+
 /// Computes `x ln(y)`, defined as zero when `x = 0`.
 ///
 /// A zero `x` returns zero for every finite `y`, including `y ≤ 0`. Complex

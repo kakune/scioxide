@@ -11,9 +11,9 @@ use scioxide_core::backend::{
     TWO_OVER_PI_LIMBS, absolute_difference_le, checked_add, checked_final_rounding, checked_mul,
     checked_next_power_of_two, checked_product, checked_strided_span, compensated_indexed,
     component_count, components, components_mut, four_lane_sums, gcd, matrix_layout_is_injective,
-    opposite_signs, product_sum_scaled, reduce_radians, scalar_from_u128_rounded, try_copy_slice,
-    try_filled, try_reserve, try_with_capacity, validate_layout_backing_len, validate_then_commit,
-    with_partitioned_solves,
+    opposite_signs, product_sum_scaled, real_phi_batch, real_phi_with_derivatives, reduce_radians,
+    scalar_from_u128_rounded, try_copy_slice, try_filled, try_reserve, try_with_capacity,
+    validate_layout_backing_len, validate_then_commit, with_partitioned_solves,
 };
 use scioxide_core::{
     AbsoluteTolerance, AcceptedStateMetadata, AccountingIntegrity, Accuracy, AdjointOperator,
@@ -48,14 +48,15 @@ use scioxide_core::{
     checked_permutation_count, checked_product_quotient, checked_quadratic_roots,
     checked_rising_factorial, checked_scalbn, checked_scaled_norm, checked_stirling_first_kind,
     checked_stirling_second_kind, checked_sum, checked_sum_of_products, combination_rank,
-    combination_unrank_into, cos_degrees, cos_pi, cosm1, exprel, log_sigmoid, log_softmax,
-    log_softmax_axis, log_softmax_axis_into, log_softmax_into, logaddexp, logit, logsumexp,
-    logsumexp_axis, logsumexp_axis_into, logsumexp_value, multiset_rank, multiset_unrank_into,
-    permutation_rank, permutation_unrank_into, permutation_validation_scratch_bytes, powm1,
-    quantity, sigmoid, sin_cos_degrees, sin_cos_pi, sin_degrees, sin_pi, sinc, sincpi, softmax,
-    softmax_axis, softmax_axis_into, softmax_into, softplus, tan_degrees, tan_pi, transform_into,
-    validate_value, weighted_logsumexp, weighted_logsumexp_axis, weighted_logsumexp_axis_into,
-    write_value, xlog1py, xlogy,
+    combination_unrank_into, cos_degrees, cos_pi, cosm1, exprel, ln_ratio, log_sigmoid,
+    log_softmax, log_softmax_axis, log_softmax_axis_into, log_softmax_into, logaddexp, logit,
+    logsumexp, logsumexp_axis, logsumexp_axis_into, logsumexp_value, multiset_rank,
+    multiset_unrank_into, permutation_rank, permutation_unrank_into,
+    permutation_validation_scratch_bytes, phi_function, powm1, quantity, sigmoid, sin_cos_degrees,
+    sin_cos_pi, sin_degrees, sin_pi, sinc, sincpi, softmax, softmax_axis, softmax_axis_into,
+    softmax_into, softplus, tan_degrees, tan_pi, transform_into, validate_value,
+    weighted_logsumexp, weighted_logsumexp_axis, weighted_logsumexp_axis_into, write_value,
+    xlog1py, xlogy,
 };
 #[cfg(feature = "std")]
 use scioxide_core::{StdClock, StdProcessor, ThreadExecutor};

@@ -38,4 +38,5 @@ Run the complete checks with the pinned development dependencies:
 ```sh
 uv run --no-project --with-requirements scripts/requirements-dev.txt python -m unittest discover -s scripts/tests -v
 uv run scripts/generators/mgh_models.py --check
+uv run scripts/generators/phi.py --check
 ```

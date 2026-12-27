@@ -33,6 +33,13 @@ Copied inputs, coefficient tables and source adaptations retain their own condit
 | `scioxide-stats` | Exact Fraction/Decimal statistics, analytic integrals, enumerated resampling and independent distribution/diagnostic comparisons |
 | `scioxide-validated` | Independently computed MPFR/FLINT values and enclosures for arithmetic, quadrature, roots and linear certificates |
 
+The `phi.txt` fixtures in `scioxide-core` and `scioxide-ad` are original evaluations of the [Kummer function series](https://dlmf.nist.gov/13.2#E2) using mpmath 1.3.0 at 100 and 160 decimal digits.
+For orders `k = 0…6`, derivative `m` equals `m! M(m+1, k+m+1, z)/(k+m)!`.
+`scripts/generators/phi.py` checks agreement after nearest-even rounding to binary32 or binary64 for exact binary inputs around zero and switch boundaries, in the real tails and off the real axis.
+Run `uv run scripts/generators/phi.py --check` to verify both fixtures or replace `--check` with `--write` to regenerate them.
+Negative real samples include multiples of 1/8 between −10 and −1 and additional points near the derivative transitions.
+The grid tests allow 3 ulps for real values, 4 ulps for derivatives through order three, 6 ulps for derivatives of orders four through six, and four times the larger of the least subnormal and machine epsilon times the largest reference component for complex errors in modulus.
+
 Source versions, precision, domains and comparison conventions remain in the fixture headers and consuming tests.
 An independent reference is a correctness check; it is not a certified error bound unless the specific fixture and test state one.
 

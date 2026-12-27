@@ -10,7 +10,7 @@ It also provides correctly rounded sums, log-sum-exp and softmax without overflo
 - Tolerances and limits: `Tolerance`, `StepTolerance`, `ResidualTolerance`, `Budget`, `budget!`, `Interval`, `ExtendedInterval`, `Bounds`.
 - Checked arithmetic: `checked_sum`, `checked_sum_of_products`, `checked_midpoint`, `CompensatedSum`, `ScaledNorm`.
 - Extended range: `Scaled`, `ScaledAccumulator`, `LogValue`.
-- Stable functions: `logsumexp`, `softmax`, `log_softmax`, `sin_pi`, `sincpi`, `cosm1`, `exprel`, `log1mexp`, `xlogy`, `sigmoid`; along an axis of an array, `softmax_axis` and `logsumexp_axis`.
+- Stable functions: `logsumexp`, `softmax`, `log_softmax`, `sin_pi`, `sincpi`, `cosm1`, `exprel`, `phi_function` (orders 0–6), `ln_ratio`, `log1mexp`, `xlogy`, `sigmoid`; along an axis of an array, `softmax_axis` and `logsumexp_axis`.
 - Combinatorics: `checked_binomial`, `checked_factorial`, `Permutation`, `CombinationEnumerator`.
 - Arrays and operators: `StridedLayout`, `NdView`, `NdView::row_major`, `NdViewMut`, `LinearOperator`, `Preconditioner`, `ClosureOperator`, `ClosurePreconditioner`.
 - Execution and solver accounting: `ExecutionContext`, `ExecutionPolicy`, `ThreadExecutor`, `SolveState`, `SolveContext`, `SolveBudgets`.

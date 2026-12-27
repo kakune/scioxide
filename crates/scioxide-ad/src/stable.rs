@@ -1,6 +1,6 @@
 //! First and second derivatives of the stable transforms.
 //!
-//! The fourteen unary transforms are `map_scalar` rules `[f(x), f′(x), f″(x)]`:
+//! The unary transforms are `map_scalar` rules `[f(x), f′(x), f″(x)]`:
 //! the value comes from the `scioxide_core::backend::real_*` kernel, and both
 //! derivatives are evaluated in `f64` and rounded once to `S`. A kernel error
 //! (a non-finite argument or a point outside the domain) gives NaN.
@@ -17,7 +17,6 @@ pub(crate) enum Stable {
     Sigmoid,
     LogSigmoid,
     Logit,
-    Exprel,
     Cosm1,
     Sinc,
     Sincpi,
@@ -37,7 +36,6 @@ pub(crate) fn value<S: RealScalar>(function: Stable, x: S) -> S {
         Stable::Sigmoid => backend::real_sigmoid(x),
         Stable::LogSigmoid => backend::real_log_sigmoid(x),
         Stable::Logit => backend::real_logit(x),
-        Stable::Exprel => backend::real_exprel(x),
         Stable::Cosm1 => backend::real_cosm1(x),
         Stable::Sinc => backend::real_sinc(x),
         Stable::Sincpi => backend::real_sincpi(x),
@@ -88,7 +86,6 @@ fn derivatives(function: Stable, x: f64) -> Result<(f64, f64), ScalarKernelError
             (a + b, (((2.0 * x - 1.0) / x) / (1.0 - x) / x) / (1.0 - x))
         }
         Stable::Cosm1 => (-RealScalar::sin(x), -RealScalar::cos(x)),
-        Stable::Exprel => exprel(x)?,
         Stable::Sinc | Stable::Sincpi => {
             let normalized = function == Stable::Sincpi;
             let scale = if normalized {
@@ -128,41 +125,6 @@ fn scaled_trigonometric(function: Stable, scale: f64, s: f64, c: f64) -> (f64, f
     }
 }
 
-fn exprel(x: f64) -> Result<(f64, f64), ScalarKernelError> {
-    Ok(if NumericScalar::abs(x) < 2.0 {
-        // exprel′ = Σ xᵏ/(k!(k + 2)) and exprel″ = Σ xᵏ/(k!(k + 3)); 24 terms put the
-        // truncation error far below ε for |x| < 2.
-        let mut term = 1.0;
-        let mut d = 0.5;
-        let mut dd = 1.0 / 3.0;
-        for k in 1..=24 {
-            term *= x / f64::from(k);
-            d += term / f64::from(k + 2);
-            dd += term / f64::from(k + 3);
-        }
-        (d, dd)
-    } else if x < -50.0 {
-        // eˣ is negligible: exprel ≈ −1/x with derivatives 1/x² and −2/x³.
-        let r = 1.0 / x;
-        (r * r, -2.0 * r * r * r)
-    } else if x <= -2.0 {
-        // Direct exponential numerators avoid cancelling O(1/|x|) terms.
-        let e = RealScalar::exp(x);
-        let r = 1.0 / x;
-        (
-            (1.0 + e * (x - 1.0)) * r * r,
-            (e * (x * x - 2.0 * x + 2.0) - 2.0) * r * r * r,
-        )
-    } else {
-        // eˣ = 1 + x·exprel(x) gives exprel′ = (eˣ − exprel)/x and
-        // exprel″ = (eˣ − 2 exprel′)/x in terms of v = exprel(x) and r = 1/x.
-        let v = backend::real_exprel(x)?;
-        let r = 1.0 / x;
-        let d = v * (1.0 - r) + r;
-        (d, v - 2.0 * d * r + r)
-    })
-}
-
 fn sinc_series(z: f64, scale: f64) -> (f64, f64) {
     // Nine terms through z¹⁷ and z¹⁶ bound both tails below ε/4 for |z| < 1.
     const FIRST: [f64; 9] = [
@@ -191,4 +153,29 @@ fn sinc_series(z: f64, scale: f64) -> (f64, f64) {
     let d = z * FIRST.iter().rev().fold(0.0, |v, c| c + q * v);
     let dd = SECOND.iter().rev().fold(0.0, |v, c| c + q * v);
     (scale * d, scale * scale * dd)
+}
+
+/// Carries the requested derivative order down to the base lanes.
+pub(crate) struct Phi {
+    pub(crate) k: usize,
+    pub(crate) order: usize,
+}
+
+impl<S: RealScalar> crate::real::sealed::Rule<S> for Phi {
+    #[inline]
+    fn value<const W: usize>(&mut self, x: [S; W]) -> [S; W] {
+        backend::real_phi_batch::<_, W, 1>(self.k, x)[0]
+    }
+
+    #[inline]
+    fn evaluate<const W: usize>(&mut self, x: [S; W]) -> [[S; W]; 3] {
+        if self.order == 0 {
+            [self.value(x), [S::NAN; W], [S::NAN; W]]
+        } else if self.order == 1 {
+            let [v, d] = backend::real_phi_batch(self.k, x);
+            [v, d, [S::NAN; W]]
+        } else {
+            backend::real_phi_batch(self.k, x)
+        }
+    }
 }

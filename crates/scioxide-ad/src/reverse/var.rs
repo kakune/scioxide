@@ -4,7 +4,7 @@ use core::fmt;
 use core::iter::{Product, Sum};
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Rem, Sub, SubAssign};
 
-use scioxide_core::{RealScalar, SciOxideError};
+use scioxide_core::RealScalar;
 
 use super::TapeValue;
 use super::recorder::{MIXED, Recorder};
@@ -150,6 +150,25 @@ impl<'t, V: TapeValue> Var<'t, V> {
         }
     }
 
+    #[inline(always)]
+    fn add_valued(self, other: Self, value: V) -> Self {
+        match self.pair(other) {
+            Pair::Passive => Self::passive_value(value),
+            Pair::Left => self.with_value(value),
+            Pair::Right => other.with_value(value),
+            Pair::Both(r) => Self::active(
+                value,
+                r.binary(
+                    [Kind::One, Kind::One],
+                    Class::Linear,
+                    [self.slot, other.slot],
+                ),
+                r,
+            ),
+            Pair::Mixed => Self::nan(),
+        }
+    }
+
     /// Records a unary statement on `self` with a full partial.
     #[inline(always)]
     fn full(self, value: V, partial: V, class: Class) -> Self {
@@ -160,6 +179,29 @@ impl<'t, V: TapeValue> Var<'t, V> {
             }
             None => Self::passive_value(value),
         }
+    }
+
+    /// Records precomputed active arguments in order, keeping repeated slots.
+    #[inline]
+    fn record_partials(
+        recorder: &'t Recorder<'t, V>,
+        value: V,
+        class: Class,
+        count: usize,
+        mut active: impl Iterator<Item = (Self, V)>,
+    ) -> Self {
+        if count <= 2 {
+            let Some((x, dx)) = active.next() else {
+                return Self::passive_value(value);
+            };
+            return match active.next() {
+                Some((y, dy)) => x.pair_full(y, value, dx, dy, class),
+                None => x.full(value, dx, class),
+            };
+        }
+        let pairs = active.map(|(x, dx)| (x.slot, Some(dx)));
+        let slot = recorder.extended(None, class, count, pairs);
+        Self::active(value, slot, recorder)
     }
 
     /// Records a unary statement on `self` with a scalar partial.
@@ -250,6 +292,32 @@ impl<S: RealScalar, V: TapeValue<Scalar = S>> sealed::Map<S> for Var<'_, V> {
         x.full(value, partial, Class::Nonlinear)
     }
 
+    #[inline]
+    fn combine_matched(
+        _: Token,
+        arguments: &[Self],
+        value: <Self as Real<S>>::Primal,
+        partials: &[<Self as Real<S>>::Primal],
+    ) -> Self {
+        let mut count = 0;
+        let inputs = arguments.iter().copied().inspect(|x| {
+            count += usize::from(x.is_active());
+        });
+        let Ok(recorder) = super::solve::common(inputs) else {
+            return Self::nan();
+        };
+        let Some(r) = recorder else {
+            return Self::passive_value(value);
+        };
+        let pairs = arguments.iter().copied().zip(partials.iter().copied());
+        if count == arguments.len() {
+            Self::record_partials(r, value, Class::Nonlinear, count, pairs)
+        } else {
+            let active = pairs.filter(|(x, _)| x.is_active());
+            Self::record_partials(r, value, Class::Nonlinear, count, active)
+        }
+    }
+
     /// Records every supplied derivative so `Dual<Var>`, `MultiDual<Var>` and
     /// `Jet<Var>` retain mixed derivatives through total order two.
     #[inline]
@@ -307,26 +375,57 @@ impl<S: RealScalar, V: TapeValue<Scalar = S>> sealed::Map<S> for Var<'_, V> {
     }
 }
 
+impl<V: TapeValue> sealed::Reduce<V::Scalar> for Var<'_, V> {
+    #[inline]
+    fn two_sum(t: Token, a: Self, b: Self) -> (Self, Self) {
+        let (v, e) = V::two_sum(t, a.value, b.value);
+        (a.add_valued(b, v), Self::lift(e))
+    }
+
+    fn extreme<I: Iterator<Item = (Self, <Self as Real<V::Scalar>>::Base)> + Clone>(
+        t: Token,
+        args: I,
+        value: <Self as Real<V::Scalar>>::Base,
+    ) -> Self {
+        let Ok(recorder) = super::solve::common(args.clone().map(|(x, _)| x)) else {
+            return Self::nan();
+        };
+        let v = V::extreme(t, args.clone().map(|(x, w)| (x.value, w)), value);
+        let Some(r) = recorder else {
+            return Self::lift(v);
+        };
+        let mut hits = V::Mask::splat(false);
+        // A lazy projection can record expressions on this tape. Never
+        // evaluate such a projection between the two headers of extended().
+        let start = r.counts().words;
+        let active = |(x, _): &(Self, V::Base)| x.is_active();
+        let count = args.clone().filter(active).count();
+        let weight = |(x, w): (Self, V::Base)| {
+            hits = hits | (w.gt(V::Base::zero()) & w.lt(V::Base::one()));
+            (x, V::passive(w))
+        };
+        let result = if r.counts().words != start {
+            args.filter(active)
+                .map(weight)
+                .fold(Self::lift(v), |sum, (x, w)| {
+                    sum.add_valued(x.full(v, w, Class::Linear), v)
+                })
+        } else if args.size_hint().1 == Some(count) {
+            // Every argument is active. Skip filtering during recording.
+            Self::record_partials(r, v, Class::Linear, count, args.map(weight))
+        } else {
+            Self::record_partials(r, v, Class::Linear, count, args.filter(active).map(weight))
+        };
+        result.kinks(hits);
+        result
+    }
+}
+
 impl<V: TapeValue> Add for Var<'_, V> {
     type Output = Self;
     #[inline(always)]
     fn add(self, other: Self) -> Self {
-        let value = self.value + other.value;
-        match self.pair(other) {
-            Pair::Passive => Self::passive_value(value),
-            Pair::Left => self.with_value(value),
-            Pair::Right => other.with_value(value),
-            Pair::Both(r) => Self::active(
-                value,
-                r.binary(
-                    [Kind::One, Kind::One],
-                    Class::Linear,
-                    [self.slot, other.slot],
-                ),
-                r,
-            ),
-            Pair::Mixed => Self::nan(),
-        }
+        self.add_valued(other, self.value + other.value)
     }
 }
 
@@ -523,6 +622,7 @@ impl<S: RealScalar, V: TapeValue<Scalar = S>> Real<S> for Var<'_, V> {
     type Mask = V::Mask;
     const LANES: usize = V::LANES;
     const LEVEL: usize = V::LEVEL + 1;
+    const ORDER: usize = V::ORDER + 1;
 
     #[inline(always)]
     fn constant(value: S) -> Self {
@@ -589,32 +689,5 @@ impl<S: RealScalar, V: TapeValue<Scalar = S>> Real<S> for Var<'_, V> {
     fn azmul(self, other: Self) -> Self {
         let (x, y) = (self.value, other.value);
         self.pair_full(other, x.azmul(y), y, x, Class::Bilinear)
-    }
-
-    fn combine(arguments: &[Self], value: V, partials: &[V]) -> Result<Self, SciOxideError> {
-        crate::support::check_len(partials.len(), arguments.len())?;
-        let mut recorder = None;
-        for argument in arguments {
-            if let Some(r) = argument.recorder {
-                match recorder {
-                    None => recorder = Some(r),
-                    Some(q) if core::ptr::eq(q, r) => {}
-                    Some(q) => {
-                        q.fault(MIXED);
-                        r.fault(MIXED);
-                        return Ok(Self::nan());
-                    }
-                }
-            }
-        }
-        let Some(r) = recorder else {
-            return Ok(Self::passive_value(value));
-        };
-        let pairs = arguments
-            .iter()
-            .zip(partials)
-            .map(|(argument, &partial)| (argument.slot, Some(partial)));
-        let slot = r.extended(None, Class::Nonlinear, arguments.len(), pairs);
-        Ok(Self::active(value, slot, r))
     }
 }

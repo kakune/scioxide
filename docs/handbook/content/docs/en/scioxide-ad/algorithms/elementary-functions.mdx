@@ -4,6 +4,7 @@ description: "Rules evaluating elementary-function partial derivatives through v
 sidebar:
   order: 325
 references:
+  ad-reduction-rules: "ties-and-compensated-sums"
   ad-elementary-rules: "local-rules-for-elementary-functions"
   ad-regime-switches: "range-based-formula-switching"
   ad-stable-transform-derivatives: "stable-transform-derivatives"
@@ -273,11 +274,19 @@ First and second derivatives evaluate transform-specific formulas in `f64` and r
 Derivative expressions are also selected to avoid cancellation and overflow.
 $\sigma'(x) = e^{-|x|}/(1 + e^{-|x|})^2$ avoids overflow regardless of the sign of $x$.
 In $\sigma''(x) = \sigma'(x)(1 - 2\sigma(x))$, the second factor is rewritten using $1 - 2\sigma(x) = -\tanh(x/2)$ to avoid cancellation near 0.
-The derivatives of `exprel` sum series $\sum_k x^k/(k!\,(k + 2))$ and $\sum_k x^k/(k!\,(k + 3))$ through $k = 24$ for $|x| < 2$; derivatives of `sinc` and `sincpi` use compensated double-length arithmetic for $|x| \ge 1$ (`sincpi` is $|\pi x| \ge 1$), obtaining product rounding residuals with explicit fused multiply-add.
+`exprel` uses the derivatives of `phi_function(1)`.
+For positive orders through six, `x.phi_function(k)` supports derivatives through total order two.
+For small arguments the [fixed-width kernel](oxref:core-phi-ratio) evaluates the polynomial across lanes and computes only the derivative rows needed by the type.
+Packs that span different evaluation regimes can take longer because they use the scalar kernel in each lane.
+Near zero it differentiates the series directly, while for large negative $x$ it uses $\varphi_k'=(\varphi_{k-1}'-\varphi_k)/x$ and $\varphi_k''=(\varphi_{k-1}''-2\varphi_k')/x$.
+Order zero uses `exp`, and unsupported orders yield NaN.
+`a.ln_ratio(b)` uses the [stable logarithmic ratio](oxref:core-phi-ratio) with partials $1/a$ and $-1/b$.
+Derivatives of `sinc` and `sincpi` use compensated double-length arithmetic for $|x| \ge 1$ (`sincpi` is $|\pi x| \ge 1$), obtaining product rounding residuals with explicit fused multiply-add.
 Fused multiply-add returns identical values with or without hardware FMA, so these derivatives also do not depend on FMA availability.
 
 The rule receiving tuple $[f, f', f'']$ uses the same mechanism as `map_scalar` in [Scalar-function derivative rules](../custom-primitives/), so it is exact through total order 2 (the sum of derivative orders at each nesting level) for `Dual`, `MultiDual`, `Var`, `Var<Dual>`, `Dual<Var>` and `Dual<Dual>`.
-`Jet` computes the other 11 transforms with Taylor-coefficient recurrences; only `exprel`, `sinc` and `sincpi` have NaN coefficients above $c_2$ ([Taylor jets and higher-order coefficients](../taylor-jets/)).
+`Jet` computes 11 of the 14 transforms with Taylor-coefficient recurrences.
+The other three, `exprel`, `sinc` and `sincpi`, have NaN coefficients above $c_2$ ([Taylor jets and higher-order coefficients](../taylor-jets/)).
 
 Binary stable transforms `logaddexp`, `xlogy`, `xlog1py` and `powm1` also obtain values from `scioxide_core` kernels and give NaN at error points.
 They therefore yield NaN even where IEEE operations would return a limit (`powm1(0, y < 0)`, `powm1(∞, 0)`, `logaddexp(∞, ∞)`).
@@ -417,6 +426,71 @@ emit_table_with_columns!(
     columns,
     rows,
     metadata = serde_json::json!({ "id": "slopes" })
+);
+```
+
+## Ties and compensated sums
+
+Folding a binary minimum across three equal inputs assigns weights $1/4,1/4,1/2$.
+[`min_of` and `max_of`](oxref:ad-api-normalization) give each of the $k$ tied extrema weight $1/k$ independently in each lane.
+They select the value directly, so ties at infinity do not require subtracting infinities.
+They ignore NaNs unless all entries are NaN, and the empty minimum and maximum are positive and negative infinity respectively.
+The iterator can be traversed repeatedly, so each clone must produce the same sequence.
+To record a single reduction statement on a tape, compute the candidates first and pass `values.iter().copied()`.
+Passive ties participate in the weights, but only active arguments occupy tape slots.
+Each lane with an active tie counts once.
+
+`RealSum` compensates the value and every tangent or Taylor coefficient separately.
+Use finite terms with representable partial sums, since an infinite term produces a NaN correction and total.
+Use `sum::<RealSum<_>>()` on terms or partial sums.
+`added` and `merged` return updated sums, while `add` and `merge` update in place.
+Merging adds the other running sum first and its correction second.
+`scaled` multiplies both parts separately, so each product rounds in working precision.
+An active factor can make the correction active on a tape.
+`normalized` combines both parts with `two_sum`, preserving the derivative and leaving a passive rounding residual.
+`Lanes::sum_lanes` adds in lane order.
+For further reduction, use `parts` to merge both terms from each lane before rounding, since forming `total` first may discard a correction.
+
+```rust
+//| id: ad-compensated-extrema
+//| ref: ad-compensated-extrema
+//| title: "Equal weights and small corrections"
+//| run: reactive
+//| crates: [scioxide-ad]
+//| tests:
+//|   - case: default
+//|     expect:
+//|       - {"artifact":"values","path":"/rows/0/1","approx":{"value":0.3333333333333333,"atol":1e-14}}
+//|       - {"artifact":"values","path":"/rows/1/1","approx":{"value":0.3333333333333333,"atol":1e-14}}
+//|       - {"artifact":"values","path":"/rows/2/1","approx":{"value":1.0,"atol":1e-14}}
+//|       - {"artifact":"values","path":"/rows/3/1","approx":{"value":1.0,"atol":1e-14}}
+//|       - {"artifact":"values","path":"/rows/4/1","approx":{"value":0.16666666666666666,"atol":1e-14}}
+//|       - {"artifact":"values","path":"/rows/5/1","approx":{"value":1.0,"atol":1e-14}}
+use scioxide_ad::{Dual, Lanes, Real, RealSum, max_of, min_of};
+
+let x = Dual::variable(1.0_f64);
+let tied = [x, Dual::constant(1.0), Dual::constant(1.0)];
+let sum = [1e16, 1.0, -1e16]
+    .into_iter()
+    .map(|v| Dual::new(v, v))
+    .sum::<RealSum<_>>()
+    .normalized();
+let rows = [
+    ("min′", min_of(tied).derivative()),
+    ("max′", max_of(tied).derivative()),
+    ("Σ′", sum.total().derivative()),
+    ("Σ", Lanes::from_array([1e16, 1.0, -1e16]).sum_lanes()),
+    ("φ₂′(0)", Dual::variable(0.0_f64).phi_function(2).derivative()),
+    ("∂ ln(x/3)", x.ln_ratio(Dual::constant(3.0)).derivative()),
+];
+let columns = serde_json::json!([
+    { "key": "0", "label": "Quantity" },
+    { "key": "1", "label": "Value [-]", "type": "number" }
+]);
+emit_table_with_columns!(
+    columns,
+    rows,
+    metadata = serde_json::json!({ "id": "values" })
 );
 ```
 

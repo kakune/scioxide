@@ -567,4 +567,5 @@ pub fn product_sum_scaled<S: crate::NumericScalar>(
 }
 
 mod elementary;
+pub use crate::phi::{real_phi_batch, real_phi_with_derivatives};
 pub use elementary::*;

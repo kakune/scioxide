@@ -55,6 +55,10 @@ macro_rules! chain_methods {
             crate::rules::log(self, other)
         }
         #[inline(always)]
+        fn ln_ratio(self, other: Self) -> Self {
+            crate::rules::ln_ratio(self, other)
+        }
+        #[inline(always)]
         fn logaddexp(self, other: Self) -> Self {
             crate::rules::logaddexp(self, other)
         }
@@ -112,7 +116,7 @@ macro_rules! chain_unary_method {
         crate::rules::stable($x, crate::stable::Stable::Logit)
     };
     (exprel, $x:ident) => {
-        crate::rules::stable($x, crate::stable::Stable::Exprel)
+        $x.phi_function(1)
     };
     (cosm1, $x:ident) => {
         crate::rules::stable($x, crate::stable::Stable::Cosm1)

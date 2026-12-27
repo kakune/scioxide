@@ -1,6 +1,7 @@
 //! Normal probability rules shared across all derivative modes.
 
 use crate::real::sealed::Rule;
+use crate::second_order::combine;
 use crate::{BaseReal, Mask, Real};
 use core::f64::consts::FRAC_2_SQRT_PI;
 use scioxide_core::RealScalar;
@@ -115,16 +116,6 @@ pub(crate) fn density<S: RealScalar, R: Real<S>>(x: R, low: R::Base) -> R {
         S::ONE - (residual * S::HALF + x * low.lane(i).unwrap_or(S::NAN))
     });
     ((-x * S::HALF) * x).exp() * R::passive(factor) * S::from_f64_ieee(INV_SQRT_TAU)
-}
-
-// Same array length for arguments and partials by construction.
-#[inline]
-fn combine<S: RealScalar, R: Real<S>, const N: usize>(
-    args: [R; N],
-    value: R::Primal,
-    partials: [R::Primal; N],
-) -> R {
-    R::combine(&args, value, &partials).unwrap_or_else(|_| R::constant(S::NAN))
 }
 
 // Evaluate each scalar probability once. The primal of a partial is the

@@ -1,6 +1,6 @@
 //! Special-function compositions shared by scalar laws.
 use crate::distribution::LawOptions;
-use crate::law::{constant as c, finite};
+use crate::law::finite;
 use crate::{LogCdf, LogSurvival};
 use scioxide_core::{RealScalar, SciOxideError};
 
@@ -55,19 +55,12 @@ pub(crate) fn normal_log_density<S: RealScalar>(z: S) -> S {
 
 /// `e^x - 1 - x` without cancellation near zero.
 pub(super) fn expm1_minus<S: RealScalar>(x: S) -> Result<S, SciOxideError> {
-    // e^x - 1 - x. Near zero both `expm1(x)` and `x` agree to leading order and
-    // their difference cancels, so the Taylor series from x^2/2 is summed
-    // instead; twelve terms exceed double precision for |x| <= 0.01.
-    if x.abs() > c(0.01)? {
-        return Ok(x.exp_m1() - x);
+    if x.abs() <= S::HALF {
+        Ok(x * x * scioxide_core::phi_function(2, x)?)
+    } else {
+        // Avoid squaring large negative arguments and retain IEEE tail behavior.
+        Ok(x.exp_m1() - x)
     }
-    let mut term = x * x * S::HALF;
-    let mut sum = term;
-    for k in 3..=12 {
-        term = term * x / S::try_from_usize_exact(k)?;
-        sum += term;
-    }
-    Ok(sum)
 }
 
 /// Leading term `ln(x^a / (a B(a, b)))` of the regularized incomplete beta
@@ -145,6 +138,25 @@ pub(super) fn log_gamma_ratio_remainder(z: f64, shift: f64) -> Result<f64, SciOx
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exponential_remainder_preserves_small_terms_and_tails() {
+        // At this scale the cubic correction is below half an ulp.
+        for x in [f64::EPSILON / 4.0, -f64::EPSILON / 4.0] {
+            assert_eq!(expm1_minus(x).unwrap(), x * x * 0.5);
+        }
+        for a in [-0.5_f64, 0.5] {
+            for x in [a.next_down(), a, a.next_up()] {
+                // The direct reference loses at most three bits at the switch.
+                let expected = x.exp_m1() - x;
+                assert!(
+                    (expm1_minus(x).unwrap() - expected).abs()
+                        <= 8.0 * f64::EPSILON * expected.abs()
+                );
+            }
+        }
+        assert_eq!(expm1_minus(-f64::MAX).unwrap(), f64::MAX);
+    }
 
     #[test]
     fn log_gamma_ratio_forms_agree() {

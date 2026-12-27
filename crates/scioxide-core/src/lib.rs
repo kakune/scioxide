@@ -41,7 +41,7 @@
 //! | Log of a sum of exponentials | [`logsumexp`], [`weighted_logsumexp`], [`logsumexp_axis`] | |
 //! | Softmax along an axis | [`softmax`], [`log_softmax`], [`softmax_axis`], [`log_softmax_axis`] | |
 //! | Trigonometry in units of π or degrees | [`sin_pi`], [`cos_pi`], [`sincpi`], [`sin_degrees`] | |
-//! | Functions that cancel near a point | [`cosm1`], [`exprel`], [`powm1`], [`log1mexp`], [`xlogy`], [`xlog1py`] | |
+//! | Functions that cancel near a point | [`cosm1`], [`exprel`], [`phi_function`], [`ln_ratio`], [`powm1`], [`log1mexp`], [`xlogy`], [`xlog1py`] | |
 //! | Logistic functions | [`sigmoid`], [`log_sigmoid`], [`logit`], [`softplus`] | |
 //! | Exact counts | [`checked_binomial`], [`checked_factorial`], [`checked_stirling_second_kind`] | integer arithmetic |
 //! | Combinations and permutations | [`CombinationEnumerator`], [`Permutation`], [`permutation_rank`] | lexicographic order |
@@ -264,6 +264,7 @@ mod logarithmic;
 mod math;
 mod nonlinear;
 mod operator;
+mod phi;
 mod scalar;
 mod scaled;
 mod size;
@@ -327,6 +328,7 @@ pub use operator::{
     ClosurePreconditioner, DenseOperatorInput, DenseOperatorKernel, LinearOperator,
     OperatorContext, Preconditioner,
 };
+pub use phi::phi_function;
 pub use scalar::{AlgebraicScalar, FloatDecomposition, NumericScalar, RealScalar};
 pub use scaled::{Scaled, ScaledAccumulator, ScaledValue};
 pub use solve::{
@@ -337,9 +339,9 @@ pub use solve::{
     SolveEpoch, SolveIdentity, SolveScope, SolveState,
 };
 pub use stable::{
-    cos_degrees, cos_pi, cosm1, exprel, log_sigmoid, log1mexp, logaddexp, logit, powm1, sigmoid,
-    sin_cos_degrees, sin_cos_pi, sin_degrees, sin_pi, sinc, sincpi, softplus, tan_degrees, tan_pi,
-    xlog1py, xlogy,
+    cos_degrees, cos_pi, cosm1, exprel, ln_ratio, log_sigmoid, log1mexp, logaddexp, logit, powm1,
+    sigmoid, sin_cos_degrees, sin_cos_pi, sin_degrees, sin_pi, sinc, sincpi, softplus, tan_degrees,
+    tan_pi, xlog1py, xlogy,
 };
 pub use stable_batch::{
     log_softmax, log_softmax_axis, log_softmax_axis_into, log_softmax_into, logsumexp_axis,

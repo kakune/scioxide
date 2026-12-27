@@ -126,6 +126,9 @@ macro_rules! binary_functions {
             max,
             /// Returns `log_b x` with `self = x` and `other = b`.
             log,
+            /// Returns `ln(self/other)` for positive finite operands, NaN otherwise.
+            /// Uses [`scioxide_core::ln_ratio`] and partials `1/self` and `−1/other`.
+            ln_ratio,
             /// Returns `ln(eˣ + eʸ)`, computed without overflow.
             logaddexp,
             /// Returns `x·ln y`, with `0·ln y = 0` for every finite `y` (NaN for an
@@ -202,6 +205,8 @@ macro_rules! declare_binary {
 pub trait Real<S: RealScalar = f64>:
     sealed::Value<Elem = S>
     + sealed::Map<S>
+    + sealed::Reduce<S>
+    + sealed::Second<S>
     + sealed::Linear<S>
     + sealed::Loop<S>
     + Copy
@@ -239,6 +244,11 @@ pub trait Real<S: RealScalar = f64>:
     const LANES: usize;
     /// The number of derivative levels above `Base`.
     const LEVEL: usize;
+    /// Total derivative order represented by this type. Scalars and lanes
+    /// contribute zero, each dual, multidual or tape variable adds one, and
+    /// a jet with `N` coefficients adds `N − 1`. For example,
+    /// `Jet<f64, 4>` has [`LEVEL`](Self::LEVEL) one and order three.
+    const ORDER: usize;
 
     /// Returns the undifferentiated value `value` in every lane.
     #[must_use]
@@ -360,6 +370,37 @@ pub trait Real<S: RealScalar = f64>:
         Self::map_rule(sealed::Token(()), self, &mut Normal::Quantile)
     }
 
+    /// Evaluates [`scioxide_core::phi_function`] of order `k = 0…6` in each lane.
+    ///
+    /// Order zero uses [`Real::exp`]. Positive orders support total derivative
+    /// order two as in [`Real::map_scalar`]. Kernel errors give NaN.
+    /// For positive orders, [`scioxide_core::backend::real_phi_batch`] computes
+    /// only the rows needed by [`Self::ORDER`], up to the second derivative.
+    /// Packs of small arguments share a Horner loop. Other packs use scalar
+    /// kernels per lane, which can cost more in tight loops.
+    ///
+    /// ```
+    /// use scioxide_ad::{Dual, Real};
+    /// let y = Dual::variable(0.0_f64).phi_function(2);
+    /// assert_eq!(y.value(), 0.5);
+    /// assert_eq!(y.derivative(), 1.0 / 6.0);
+    /// ```
+    #[must_use]
+    #[inline]
+    fn phi_function(self, k: usize) -> Self {
+        if k == 0 {
+            return self.exp();
+        }
+        Self::map_rule(
+            sealed::Token(()),
+            self,
+            &mut crate::stable::Phi {
+                k,
+                order: Self::ORDER,
+            },
+        )
+    }
+
     /// Returns `xⁿ` for an integer exponent.
     #[must_use]
     fn powi(self, exponent: i32) -> Self;
@@ -395,24 +436,115 @@ pub trait Real<S: RealScalar = f64>:
         Self::map_rule(sealed::Token(()), self, &mut rule)
     }
 
-    /// Applies a fallible scalar function as [`Real::map_scalar`] does.
+    /// Applies a fallible scalar function as [`Real::map_scalar`] does, in lane order.
+    ///
+    /// The rule may return any error type. All lanes must succeed before the
+    /// derivative rule is recorded on a tape.
     ///
     /// # Errors
     ///
-    /// The first error returned by `rule`, unchanged.
-    fn try_map_scalar(
-        self,
-        mut rule: impl FnMut(S) -> Result<[S; 3], SciOxideError>,
-    ) -> Result<Self, SciOxideError> {
-        let mut failure = None;
-        let value = self.map_scalar(|x| match rule(x) {
-            Ok(rule) => rule,
-            Err(error) => {
-                failure.get_or_insert(error);
-                [S::NAN; 3]
+    /// Returns the first callback error unchanged and skips later lanes.
+    ///
+    /// ```
+    /// use scioxide_ad::{Lanes, Real};
+    /// let x = Lanes::from_array([2.0_f64, -1.0]);
+    /// let result = x.try_map_scalar(|t| {
+    ///     if t < 0.0 { Err("negative") } else { Ok([t * t, 2.0 * t, 2.0]) }
+    /// });
+    /// assert_eq!(result, Err("negative"));
+    /// ```
+    #[inline]
+    fn try_map_scalar<E>(self, mut rule: impl FnMut(S) -> Result<[S; 3], E>) -> Result<Self, E> {
+        let base = self.base();
+        let local = crate::SecondOrder::<Self::Base, 1>::try_from_lanes(|lane| {
+            let [value, first, second] = rule(base.lane(lane).unwrap_or(S::NAN))?;
+            Ok::<_, E>(crate::SecondOrder {
+                value,
+                gradient: [first],
+                hessian: [[second]],
+            })
+        })?;
+        // Reuse the unary chain rule, including its Taylor product order.
+        let columns = [local.value, local.gradient[0], local.hessian[0][0]];
+        let mut lane = 0;
+        Ok(self.map_scalar(|_| {
+            let row = columns.map(|v| v.lane(lane).unwrap_or(S::NAN));
+            lane += 1;
+            row
+        }))
+    }
+
+    /// Lifts a function value, gradient and Hessian evaluated at the base arguments.
+    ///
+    /// Supply ordinary partials at `arguments.map(Self::base)` in each lane.
+    /// Only the lower triangle of the Hessian is read. Components of total
+    /// order above two are NaN. Work and stack storage are quadratic in
+    /// `N` for fixed derivative types. A direct active tape records one statement.
+    ///
+    /// ```
+    /// use scioxide_ad::{Dual, Real, SecondOrder};
+    /// let x = Dual::variable(3.0_f64);
+    /// let local = SecondOrder { value: 9.0, gradient: [6.0], hessian: [[2.0]] };
+    /// assert_eq!(Real::from_second_order([x], local), Dual::new(9.0, 6.0));
+    /// ```
+    #[inline]
+    #[must_use]
+    fn from_second_order<const N: usize>(
+        arguments: [Self; N],
+        mut local: crate::SecondOrder<Self::Base, N>,
+    ) -> Self {
+        if Self::ORDER >= 2 {
+            for i in 0..N {
+                for j in 0..i {
+                    local.hessian[j][i] = local.hessian[i][j];
+                }
             }
-        });
-        failure.map_or(Ok(value), Err)
+        }
+        Self::lift_many(sealed::Token(()), arguments, local, 0).value
+    }
+
+    /// Applies a multivariate scalar rule through total derivative order two.
+    ///
+    /// The deterministic rule is called once per lane per evaluation, including
+    /// for zero arguments. See [`Self::from_second_order`] for the conventions
+    /// and cost of lifting the supplied derivatives.
+    ///
+    /// ```
+    /// use scioxide_ad::{Dual, Real, SecondOrder};
+    /// let x = Dual::variable(2.0_f64);
+    /// let y = Real::map_scalars([x, x], |[a, b]| SecondOrder {
+    ///     value: a * b,
+    ///     gradient: [b, a],
+    ///     hessian: [[0.0, 0.0], [1.0, 0.0]],
+    /// });
+    /// assert_eq!(y.derivative(), 4.0);
+    /// ```
+    #[inline]
+    #[must_use]
+    fn map_scalars<const N: usize>(
+        arguments: [Self; N],
+        mut rule: impl FnMut([S; N]) -> crate::SecondOrder<S, N>,
+    ) -> Self {
+        let Ok(value) =
+            Self::try_map_scalars(arguments, |x| Ok::<_, core::convert::Infallible>(rule(x)));
+        value
+    }
+
+    /// Applies a fallible rule as [`Real::map_scalars`] does, in lane order.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first callback error unchanged and skips later lanes.
+    #[inline]
+    fn try_map_scalars<const N: usize, E>(
+        arguments: [Self; N],
+        mut rule: impl FnMut([S; N]) -> Result<crate::SecondOrder<S, N>, E>,
+    ) -> Result<Self, E> {
+        let at = arguments.map(Self::base);
+        let local = crate::SecondOrder::try_from_lanes(|lane| {
+            rule(at.map(|x| x.lane(lane).unwrap_or(S::NAN)))
+        })?;
+        Ok(Self::from_second_order(arguments, local))
     }
 
     /// Builds a value with primal `value` and partial `partials[k]` with respect to
@@ -424,11 +556,20 @@ pub trait Real<S: RealScalar = f64>:
     /// # Errors
     ///
     /// `DimensionMismatch` if `partials` and `arguments` differ in length.
+    #[inline]
     fn combine(
         arguments: &[Self],
         value: Self::Primal,
         partials: &[Self::Primal],
-    ) -> Result<Self, SciOxideError>;
+    ) -> Result<Self, SciOxideError> {
+        crate::support::check_len(partials.len(), arguments.len())?;
+        Ok(Self::combine_matched(
+            sealed::Token(()),
+            arguments,
+            value,
+            partials,
+        ))
+    }
 
     /// Picks, lane by lane, the table entry `locate(key)`.
     ///
@@ -466,10 +607,24 @@ pub trait Real<S: RealScalar = f64>:
 }
 
 /// An innermost value type: `f32`, `f64` or [`Lanes`](crate::Lanes). Sealed.
-pub trait BaseReal<S: RealScalar = f64>: Real<S, Base = Self, Primal = Self> {
+pub trait BaseReal<S: RealScalar = f64>:
+    sealed::Collect<S> + Real<S, Base = Self, Primal = Self>
+{
     /// Builds a value whose lane `k` is `value(k)`.
     #[must_use]
     fn from_fn(value: impl FnMut(usize) -> S) -> Self;
+    /// Builds a base value by trying each lane in increasing order.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error from `value` unchanged, without evaluating later lanes.
+    ///
+    /// ```
+    /// use scioxide_ad::{BaseReal, Lanes};
+    /// let result = Lanes::<f64, 2>::try_from_fn(|i| [1.0, 2.0].get(i).copied().ok_or(i));
+    /// assert_eq!(result.map(Lanes::to_array), Ok([1.0, 2.0]));
+    /// ```
+    fn try_from_fn<E>(value: impl FnMut(usize) -> Result<S, E>) -> Result<Self, E>;
     /// Returns lane `lane`, or `None` past the last lane.
     #[must_use]
     fn lane(self, lane: usize) -> Option<S>;

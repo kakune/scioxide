@@ -36,6 +36,16 @@ impl<S: RealScalar, F: FnMut(S) -> [S; 3]> Rule<S> for F {
 /// Per-type hooks of [`Real::map_scalar`](crate::Real::map_scalar) and
 /// [`Real::gather`](crate::Real::gather).
 pub trait Map<S: RealScalar>: Sized {
+    /// Applies the chain rule after the caller has established equal lengths.
+    fn combine_matched(
+        _: Token,
+        arguments: &[Self],
+        value: Self::Primal,
+        partials: &[Self::Primal],
+    ) -> Self
+    where
+        Self: crate::Real<S>;
+
     /// Applies just the value rule at the outermost level.
     #[inline]
     fn map_rule(token: Token, x: Self, rule: &mut impl Rule<S>) -> Self {
@@ -55,6 +65,43 @@ pub trait Map<S: RealScalar>: Sized {
     ) -> Self;
 }
 
+/// Transposes scalar rules into fixed-width base values.
+pub trait Collect<S: RealScalar>: Sized {
+    fn collect_lanes<const N: usize, E>(
+        token: Token,
+        rule: impl FnMut(usize) -> Result<crate::SecondOrder<S, N>, E>,
+    ) -> Result<crate::SecondOrder<Self, N>, E>;
+}
+
+/// Lifts an evaluated second-order rule through the derivative levels.
+pub trait Second<S: RealScalar>: Sized {
+    fn lift_many<const N: usize>(
+        token: Token,
+        args: [Self; N],
+        local: crate::SecondOrder<Self::Base, N>,
+        depth: usize,
+    ) -> crate::SecondOrder<Self, N>
+    where
+        Self: crate::Real<S>;
+}
+
+/// Componentwise and lane-weighted reductions.
+pub trait Reduce<S: RealScalar>: Sized {
+    /// Returns a running sum and its separate rounding residual.
+    fn two_sum(token: Token, a: Self, b: Self) -> (Self, Self);
+    /// Lifts a selected value with the given lane weights.
+    fn extreme<I: Iterator<Item = (Self, Self::Base)> + Clone>(
+        _: Token,
+        _: I,
+        value: Self::Base,
+    ) -> Self
+    where
+        Self: crate::Real<S>,
+    {
+        Self::passive(value)
+    }
+}
+
 /// Lane access of a mask.
 pub trait MaskLanes {
     /// Returns the number of lanes that hold.
@@ -65,6 +112,16 @@ pub trait MaskLanes {
 
 /// Per-type rules of [`dot`](crate::dot) and [`solve_into`](crate::solve_into).
 pub trait Linear<S: RealScalar>: Sized {
+    /// Divides each coefficient by a fixed pivot. A reciprocal may overflow
+    /// even when every quotient is finite.
+    #[inline]
+    fn div_passive(self, _: Token, pivot: Self::Base) -> Self
+    where
+        Self: crate::Real<S>,
+    {
+        self / Self::passive(pivot)
+    }
+
     /// Returns `Σₖ aₖ·bₖ` over `pairs`, in order; one statement on a tape.
     fn dot<I: Iterator<Item = (Self, Self)> + Clone>(token: Token, pairs: I) -> Self
     where
