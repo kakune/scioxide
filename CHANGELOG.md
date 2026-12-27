@@ -13,6 +13,7 @@ Breaking changes increment the minor version before 1.0; compatible additions an
   The interval rule retains narrow-bin curvature and supports infinite limits.
   The copula computes first and second partials directly in the marginal probabilities.
 - `scioxide-random` and `scioxide-stats` use the shared normal interval calculations for the studentized range, Dunnett comparisons and Gaussian KDE integration.
+- `scioxide-core` adds real and complex scalar φ-functions through order six, batched real derivatives and a stable real logarithm of a ratio.
 
 ## [0.1.0]
 
