@@ -170,7 +170,7 @@ impl Arithmetic for f64 {
     }
     #[inline]
     fn ln_ratio(self, other: Self) -> Result<f64, SciOxideError> {
-        Ok((self / other).ln())
+        scioxide_core::ln_ratio(self, other)
     }
     #[inline]
     fn is_zero(self) -> bool {
@@ -286,14 +286,11 @@ pub(crate) fn scaled_log_ratio(
     }
 }
 
-/// Returns `ln(x / reference)` for positive checked values; see [`scaled_log_ratio`].
+/// Returns `ln(x / reference)` for positive checked values in binary64.
 ///
 /// # Errors
 ///
 /// Returns extended-range errors, or an error if the ratio is not positive.
 pub(crate) fn log_ratio<S: RealScalar>(x: S, reference: S) -> Result<f64, SciOxideError> {
-    scaled_log_ratio(
-        Scaled::from_value(x.into_f64())?,
-        Scaled::from_value(reference.into_f64())?,
-    )
+    scioxide_core::ln_ratio(x.into_f64(), reference.into_f64())
 }

@@ -397,20 +397,12 @@ fn negative_d(alpha: f64, x: f64, w: &mut Work) -> Result<Pair<f64>, SciOxideErr
         intervals = intervals.saturating_mul(2);
     }
 }
-/// exp(x)-1-x without cancellation; at |x|<1/8 the omitted x^11/11!
-/// is below two epsilon times the leading x²/2 term.
-fn exp_correction(x: f64) -> f64 {
+/// Use the shared series near zero and the already computed expm1 in the tails.
+fn exp_correction(x: f64, em: f64) -> Result<f64, SciOxideError> {
     if x.abs() < 0.125 {
-        let tail = (1.0 / 362880.0) + x * (1.0 / 3628800.0);
-        let tail = (1.0 / 40320.0) + x * tail;
-        let tail = (1.0 / 5040.0) + x * tail;
-        let tail = (1.0 / 720.0) + x * tail;
-        let tail = (1.0 / 120.0) + x * tail;
-        let tail = (1.0 / 24.0) + x * tail;
-        let tail = (1.0 / 6.0) + x * tail;
-        x * x * (0.5 + x * tail)
+        Ok(x * x * scioxide_core::phi_function(2, x)?)
     } else {
-        x.exp_m1() - x
+        Ok(em - x)
     }
 }
 fn saddle_d(alpha: f64, x: f64, gamma: f64, w: &mut Work) -> Result<Pair<f64>, SciOxideError> {
@@ -424,19 +416,19 @@ fn saddle_d(alpha: f64, x: f64, gamma: f64, w: &mut Work) -> Result<Pair<f64>, S
     let right = (2.0 * tail_log).sqrt();
     // The log density and its moment are concave: alpha>=t² for x>=0.
     // Their endpoint tangents therefore bound both discarded integrals.
-    let tail_at = |u: f64| {
+    let tail_at = |u: f64| -> Result<_, SciOxideError> {
         let v = u / curvature;
         let exponential = v.exp();
         let em = v.exp_m1();
-        let density = (-alpha * exp_correction(v) - 0.5 * (t * em).powi(2)).exp();
+        let density = (-alpha * exp_correction(v, em)? - 0.5 * (t * em).powi(2)).exp();
         let slope = -em * (alpha + t * t * exponential) / curvature;
-        (
+        Ok((
             density / slope.abs(),
             density * t * exponential / (slope + 1.0 / curvature).abs(),
-        )
+        ))
     };
-    let (left_tail, left_moment_tail) = tail_at(-left);
-    let (right_tail, right_moment_tail) = tail_at(right);
+    let (left_tail, left_moment_tail) = tail_at(-left)?;
+    let (right_tail, right_moment_tail) = tail_at(right)?;
     let tail = left_tail + right_tail;
     let moment_tail = left_moment_tail + right_moment_tail;
     let scale =
@@ -459,7 +451,7 @@ fn saddle_d(alpha: f64, x: f64, gamma: f64, w: &mut Work) -> Result<Pair<f64>, S
             let u = -left + h * f64::try_from_usize_exact(j)?;
             let v = u / curvature;
             let em = v.exp_m1();
-            let exponent = -alpha * exp_correction(v) - 0.5 * (t * em) * (t * em);
+            let exponent = -alpha * exp_correction(v, em)? - 0.5 * (t * em) * (t * em);
             let density = exponent.exp();
             let multiplier = if j == 0 || j == intervals {
                 1.0
