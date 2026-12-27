@@ -602,7 +602,7 @@ fn normal_erfcx_value<S: RealScalar>(x: S) -> Result<S, SciOxideError> {
 // The product residual retains the exact exponent of the original normal input;
 // the rounded erfcx argument only affects a slowly varying factor.
 #[inline]
-fn normal_half_square(x: f64) -> Result<Wide, SciOxideError> {
+pub(super) fn normal_half_square(x: f64) -> Result<Wide, SciOxideError> {
     let square = crate::support::wide::two_product(x * 0.5, x);
     check_finite(square.hi)?;
     Ok(square)
@@ -668,6 +668,7 @@ crate::dispatch::entry! {
 
 where `Φ` is the standard normal distribution function ([`normal_cdf`](crate::normal_cdf)).
 `p = 0` returns `−∞` and `p = 1` returns `+∞`; there are no interior poles.
+The median `p = 1/2` gives positive zero.
 
 The method applies the fixed-cost rational approximation of [`erfinv`](crate::erfinv) to
 the smaller tail `min(p, 1 − p)`, which is doubled exactly, with no iteration.
@@ -904,7 +905,7 @@ fn normal_inverse_evaluate<S: RealScalar>(
         normal_inverse(p, &mut work)?
     };
     work.check()?;
-    let v = if upper { -v } else { v };
+    let v = if upper && p != S::HALF { -v } else { v };
     normal_finish(
         v,
         &work,
@@ -932,7 +933,7 @@ fn normal_quantile_value<S: RealScalar>(p: S, upper: bool) -> Result<S, SciOxide
     } else {
         S::try_from_f64_lossy(normal_quantile_kernel(p.into_f64())?)?
     };
-    Ok(if upper { -v } else { v })
+    Ok(if upper && p != S::HALF { -v } else { v })
 }
 
 /// Lower-tail standard normal quantile for `0 < p < 1` in `f64`.
@@ -946,5 +947,5 @@ pub(crate) fn normal_quantile_kernel(p: f64) -> Result<f64, SciOxideError> {
     let magnitude =
         crate::error_probability::error_fn::inverse_error_rational(1.0 - complement, complement)?
             * core::f64::consts::SQRT_2;
-    Ok(if p <= 0.5 { -magnitude } else { magnitude })
+    Ok(if p < 0.5 { -magnitude } else { magnitude })
 }

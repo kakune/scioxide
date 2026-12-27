@@ -246,21 +246,6 @@ const WEIGHTS: [f64; 8] = [
     0.06225352393864789,
     0.027152459411754095,
 ];
-fn normal_cdf(x: f64) -> Result<f64, SciOxideError> {
-    Ok(scioxide_special::erfc(-x / core::f64::consts::SQRT_2)? / 2.0)
-}
-fn normal_interval(low: f64, high: f64) -> Result<f64, SciOxideError> {
-    if high < low {
-        return Ok(0.0);
-    }
-    if low > 0.0 {
-        Ok((scioxide_special::erfc(low / core::f64::consts::SQRT_2)?
-            - scioxide_special::erfc(high / core::f64::consts::SQRT_2)?)
-            / 2.0)
-    } else {
-        Ok(normal_cdf(high)? - normal_cdf(low)?)
-    }
-}
 #[derive(Clone, Copy)]
 struct ControlFamily<'a> {
     groups: &'a [crate::group_summary::GroupSummary],
@@ -312,11 +297,10 @@ impl<'a> ControlProbabilityKernel<'a> {
             }
             let a = (g.n / (g.n + nc)).sqrt();
             let b = (nc / (g.n + nc)).sqrt();
-            let high = (threshold * scale + a * z) / b;
             probability *= if two_sided {
-                normal_interval((-threshold * scale + a * z) / b, high)?
+                scioxide_special::normal_interval(a * z / b, threshold * scale / b)?
             } else {
-                normal_cdf(high)?
+                scioxide_special::normal_cdf((threshold * scale + a * z) / b)?
             };
         }
         Ok(probability)

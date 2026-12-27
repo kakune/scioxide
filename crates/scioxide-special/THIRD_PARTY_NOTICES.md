@@ -19,7 +19,7 @@ IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT,
 
 ## Cephes error-function coefficient tables
 
-The rational coefficient tables used by `erf` below one in `src/error_probability/error_fn.rs` are adapted from Stephen L. Moshier's Cephes Mathematical Library `ndtr.c`, distributed by Netlib: <https://www.netlib.org/cephes/doubldoc.html>.
+The rational coefficient tables shared by `erf` and `backend::lanes_erf` in `src/error_probability/error_fn.rs` are adapted from Stephen L. Moshier's Cephes Mathematical Library `ndtr.c`, distributed by Netlib: <https://www.netlib.org/cephes/doubldoc.html>.
 
 The Netlib distribution states that the material may be used freely and is provided without support or guarantee: <https://www.netlib.org/cephes/readme>.
 
@@ -36,7 +36,7 @@ The original Cephes permission notice is linked above.
 The low-order Bessel rational tables in `src/bessel_airy/bessel_low_tables.rs` adapt Boost.Math 1.90.0 `detail/bessel_{j0,j1,y0,y1}.hpp`, Copyright (c) 2006 Xiaogang Zhang, under the Boost Software License 1.0 reproduced below: <https://github.com/boostorg/math/tree/boost-1.90.0/include/boost/math/special_functions/detail>.
 Root offsets and the local ODE polynomial tables are independently computed with mpmath 1.3.0; no Boost binary or dependency is included.
 
-The piecewise rational coefficient tables and region boundaries used by `src/error_probability/error_fn.rs` are adapted from Boost.Math's `special_functions/detail/erf_inv.hpp`.
+The piecewise rational coefficient tables and region boundaries shared by `src/error_probability/error_fn.rs` and `src/backend.rs` are adapted from Boost.Math's [`special_functions/detail/erf_inv.hpp`](https://github.com/boostorg/math/blob/develop/include/boost/math/special_functions/detail/erf_inv.hpp).
 The retained ranges include `18 <= sqrt(-ln(q)) < 44`, covering all binary64 subnormal complementary probabilities; the unreachable range above 44 is omitted.
 
 The Temme transition coefficient tables used by `src/gamma_beta/incomplete_gamma.rs` are adapted from Boost.Math's `special_functions/detail/igamma_large.hpp`, whose primary reference is N. M. Temme, *The Asymptotic Expansion of the Incomplete Gamma Functions*, SIAM Journal on Mathematical Analysis 10(4), 1979.
@@ -72,6 +72,12 @@ IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMA
 
 Owen T uses the symmetry identities and Gaussian-quadrature method T5 of Patefield and Tandy, *Fast and Accurate Calculation of Owen's T Function*, JSS 5(5), 2000, https://doi.org/10.18637/jss.v005.i05.
 Quadrature nodes are independently generated with mpmath; no Boost implementation is copied.
+
+## Normal probability kernels
+
+The scaled tail polynomial in `src/backend.rs` uses the transformation of [Shepherd and Laframboise (1981)](https://doi.org/10.2307/2007742).
+Its coefficients were independently computed with mpmath 1.3.0 at 100 decimal digits by Chebyshev interpolation of `(1 + 2x) exp(x²) erfc(x) − 1` in `t = (x − 4)/(x + 4)`.
+The implementation of [Genz's quadrature (2004)](https://doi.org/10.1023/B:STCO.0000035304.20635.31) is original Rust code with Gauss–Legendre rules generated independently at the same precision.
 
 ## Lambert, omega, dilogarithm and Lerch formulas
 

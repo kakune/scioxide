@@ -208,6 +208,18 @@ fn kde_checks<S: RealScalar>() {
     ] {
         assert!((model.integrate_box(&[low], &[high]).unwrap().into_f64() - 0.5).abs() < tolerance);
     }
+    // For half-widths at and above 39, the far tail rounds to zero.
+    // A midpoint and half-width alone can erase the near endpoint.
+    for far in [s::<S>(79.), s(1e20), S::MAX, S::INFINITY] {
+        for (low, high, expected) in [
+            (s(1.), far, 0.15865525393145705),
+            (-far, s(1.), 0.8413447460685429),
+            (-far, s(-1.), 0.15865525393145705),
+        ] {
+            let mass = model.integrate_box(&[low], &[high]).unwrap();
+            assert!((mass.into_f64() - expected).abs() < tolerance);
+        }
+    }
     // Finite bounds can overflow binary64 when standardized by a narrow kernel.
     let narrow_sd = [s::<S>(0.5)];
     let narrow = GaussianKde::build(

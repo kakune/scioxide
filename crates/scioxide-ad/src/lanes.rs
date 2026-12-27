@@ -22,7 +22,9 @@ mod kernels;
 /// for every `W` and every target. `exp`, `exp_m1`, `ln`, `ln_1p`, `sin`, `cos`,
 /// `tanh` and `powf` use the branch-free lane kernels of `scioxide_core::backend`
 /// (evaluated in `f64` for `f32` lanes) and can differ from the scalar function in
-/// the last ulps; every other operation equals the scalar function bit for bit.
+/// the last ulps. The [normal probability rules](crate#normal-probabilities)
+/// use [`scioxide_special::backend`] for both scalar and packed evaluation
+/// of the five unary kernels. [`Real::normal_pdf`] uses the lane exponential.
 ///
 /// # Examples
 ///
@@ -306,11 +308,12 @@ impl<S: RealScalar, const W: usize> sealed::Value for Lanes<S, W> {
 
 impl<S: RealScalar, const W: usize> sealed::Map<S> for Lanes<S, W> {
     #[inline]
-    fn map_all<F: FnMut(S) -> [S; 3]>(_: Token, x: Self, rule: &mut F) -> [Self; 3] {
-        let rules = x.0.map(rule);
-        arrays::build(Self::splat(S::ZERO), |order| {
-            Self(arrays::build(S::ZERO, |lane| rules[lane][order]))
-        })
+    fn map_rule(_: Token, x: Self, rule: &mut impl sealed::Rule<S>) -> Self {
+        Self(rule.value(x.0))
+    }
+    #[inline]
+    fn map_all(_: Token, x: Self, rule: &mut impl sealed::Rule<S>) -> [Self; 3] {
+        rule.evaluate(x.0).map(Self)
     }
 
     #[inline]

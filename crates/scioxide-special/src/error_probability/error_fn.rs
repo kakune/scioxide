@@ -135,7 +135,7 @@ pub(crate) fn erfcinv<S: RealScalar>(x: S) -> Result<S, SciOxideError> {
 // Direct degree-18 Chebyshev interpolant of erfc(0.5 + t), |t| <= 0.5. Generated independently
 // at 160/240 digits by generate_erfc.py. The analytic approximation bound
 // is below 3e-18.
-const ERFC_CENTRAL: [f64; 19] = [
+pub(crate) const ERFC_CENTRAL: [f64; 19] = [
     f64::from_bits(0x3fdeb02147ce245c),
     f64::from_bits(0xbfec1efca49a5012),
     f64::from_bits(0x3fdc1efca49a5011),
@@ -187,6 +187,12 @@ fn erf_f64(x: f64) -> f64 {
             1.0 - erfc_f64(x)
         };
     }
+    erf_central(x)
+}
+
+/// Evaluates the odd rational on `|x| ≤ 1`, preserving signed zero.
+#[inline(always)]
+pub(crate) fn erf_central(x: f64) -> f64 {
     let square = x * x;
     x * polynomial(square, &ERF_T, PolynomialPolicy::UnfusedDescending)
         / polynomial(square, &ERF_U, PolynomialPolicy::MonicDescending)
@@ -231,8 +237,8 @@ fn erfc_f64(x: f64) -> f64 {
 // Boost Software License, Version 1.0. Only regions reachable by finite real
 // complementary probabilities are retained (sqrt(-ln(q)) < 28 for binary64).
 #[allow(clippy::excessive_precision)]
-mod erfinv_coefficients {
-    pub(super) const CENTRAL_P: [f64; 8] = [
+pub(crate) mod erfinv_coefficients {
+    pub(crate) const CENTRAL_P: [f64; 8] = [
         -0.000_508_781_949_658_280_7,
         -0.008_368_748_197_417_368,
         0.033_480_662_540_974_46,
@@ -242,7 +248,7 @@ mod erfinv_coefficients {
         0.008_226_878_746_769_157,
         -0.005_387_729_650_712_429,
     ];
-    pub(super) const CENTRAL_Q: [f64; 10] = [
+    pub(crate) const CENTRAL_Q: [f64; 10] = [
         1.0,
         -0.970_005_043_303_290_6,
         -1.565_745_582_341_758_4,
@@ -254,7 +260,7 @@ mod erfinv_coefficients {
         -0.002_333_937_593_741_9,
         0.000_886_216_390_456_424_7,
     ];
-    pub(super) const SHOULDER_P: [f64; 9] = [
+    pub(crate) const SHOULDER_P: [f64; 9] = [
         -0.202_433_508_355_938_76,
         0.105_264_680_699_391_71,
         8.370_503_283_431_199,
@@ -265,7 +271,7 @@ mod erfinv_coefficients {
         21.129_465_544_834_05,
         -3.671_922_547_077_293_6,
     ];
-    pub(super) const SHOULDER_Q: [f64; 9] = [
+    pub(crate) const SHOULDER_Q: [f64; 9] = [
         1.0,
         6.242_641_248_542_475,
         3.971_343_795_334_386,
@@ -276,7 +282,7 @@ mod erfinv_coefficients {
         -22.643_693_341_313_972,
         1.721_147_657_612_002_8,
     ];
-    pub(super) const TAIL_NEAR_P: [f64; 11] = [
+    pub(crate) const TAIL_NEAR_P: [f64; 11] = [
         -0.131_102_781_679_951_9,
         -0.163_794_047_193_317_06,
         0.117_030_156_341_995_25,
@@ -289,7 +295,7 @@ mod erfinv_coefficients {
         0.000_000_028_522_533_178_221_706,
         -0.000_000_000_681_149_956_853_777,
     ];
-    pub(super) const TAIL_NEAR_Q: [f64; 8] = [
+    pub(crate) const TAIL_NEAR_Q: [f64; 8] = [
         1.0,
         3.466_254_072_425_672_3,
         5.381_683_457_070_069,
@@ -299,7 +305,7 @@ mod erfinv_coefficients {
         0.152_264_338_295_331_8,
         0.011_059_242_293_464_891,
     ];
-    pub(super) const TAIL_MIDDLE_P: [f64; 9] = [
+    pub(crate) const TAIL_MIDDLE_P: [f64; 9] = [
         -0.035_035_378_718_317_8,
         -0.002_224_265_292_134_479_3,
         0.018_557_330_651_423_108,
@@ -310,7 +316,7 @@ mod erfinv_coefficients {
         -0.000_000_000_230_404_776_911_882_6,
         0.000_000_000_002_663_392_274_257_820_4,
     ];
-    pub(super) const TAIL_MIDDLE_Q: [f64; 7] = [
+    pub(crate) const TAIL_MIDDLE_Q: [f64; 7] = [
         1.0,
         1.365_334_981_755_406_4,
         0.762_059_164_553_623_4,
@@ -319,7 +325,7 @@ mod erfinv_coefficients {
         0.002_638_616_766_570_16,
         0.000_076_467_529_230_279_45,
     ];
-    pub(super) const TAIL_FAR_P: [f64; 9] = [
+    pub(crate) const TAIL_FAR_P: [f64; 9] = [
         -0.016_743_100_507_663_374,
         -0.001_129_514_387_455_802_8,
         0.001_056_288_621_524_929,
@@ -330,7 +336,7 @@ mod erfinv_coefficients {
         -0.000_000_000_000_028_112_873_562_883_18,
         0.000_000_000_000_000_099_055_709_973_310_32,
     ];
-    pub(super) const TAIL_FAR_Q: [f64; 7] = [
+    pub(crate) const TAIL_FAR_Q: [f64; 7] = [
         1.0,
         0.591_429_344_886_417_5,
         0.138_151_865_749_083_33,
@@ -339,7 +345,7 @@ mod erfinv_coefficients {
         0.000_027_533_547_476_472_605,
         0.000_000_282_243_172_016_108,
     ];
-    pub(super) const TAIL_EXTREME_P: [f64; 8] = [
+    pub(crate) const TAIL_EXTREME_P: [f64; 8] = [
         -0.0024978212791898131227,
         -0.779190719229053954292e-5,
         0.254723037413027451751e-4,
@@ -349,7 +355,7 @@ mod erfinv_coefficients {
         0.145596286718675035587e-11,
         -0.116765012397184275695e-17,
     ];
-    pub(super) const TAIL_EXTREME_Q: [f64; 7] = [
+    pub(crate) const TAIL_EXTREME_Q: [f64; 7] = [
         1.0,
         0.207123112214422517181,
         0.0169410838120975906478,

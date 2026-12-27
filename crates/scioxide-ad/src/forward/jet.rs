@@ -49,8 +49,9 @@ use crate::real::sealed::{self, Token};
 /// exponent a zero base gives NaN above `c₁`. For a nested `V` these zero-base
 /// cases need every component of `x₀` and `y₀` to be zero or constant; otherwise a
 /// coefficient can be NaN. `atan2` and [`Real::combine`] are
-/// exact to first order and `exprel`, `sinc`, `sincpi` and [`Real::map_scalar`] to
-/// second order; their coefficients above are NaN.
+/// exact to first order and `exprel`, `sinc`, `sincpi`, [`Real::map_scalar`]
+/// and the unary [normal probability rules](crate#normal-probabilities) to
+/// second order. Higher coefficients are NaN.
 ///
 /// # Accuracy
 ///
@@ -127,7 +128,7 @@ impl<V: sealed::Value, const N: usize> sealed::Value for Jet<V, N> {
 
 impl<S: RealScalar, V: Real<S>, const N: usize> sealed::Map<S> for Jet<V, N> {
     #[inline]
-    fn map_all<F: FnMut(S) -> [S; 3]>(token: Token, x: Self, rule: &mut F) -> [Self; 3] {
+    fn map_all(token: Token, x: Self, rule: &mut impl sealed::Rule<S>) -> [Self; 3] {
         let derivatives = V::map_all(token, x.coefficients[0], rule);
         series::map_all(&x.coefficients, derivatives).map(Self::new)
     }

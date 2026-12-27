@@ -1,5 +1,8 @@
 //! Reviewed root API inventory, compiled as an external consumer.
 #![allow(unused_imports)]
+use scioxide_special::backend::{
+    lanes_erf, lanes_erfc, lanes_erfcinv, lanes_normal_cdf, lanes_normal_quantile,
+};
 use scioxide_special::{
     AiryOptions, AngularMomentum, AngularOptions, AngularPlan, AngularState, AngularWorkspace,
     BesselIntegralOptions, BesselOptions, BetaOptions, ClausenOptions, CombinatorialOptions,
@@ -164,6 +167,11 @@ use scioxide_special::{
     transport_5_with_options, voigt_complex, voigt_complex_scoped, voigt_complex_with_options,
     voigt_profile, voigt_profile_scoped, voigt_profile_with_options, wigner_3j, wigner_6j,
     wigner_9j, wright_omega, wright_omega_scoped, wright_omega_with_options,
+};
+use scioxide_special::{
+    bivariate_normal_cdf, bivariate_normal_cdf_with_options, normal_copula_cdf,
+    normal_copula_cdf_with_options, normal_interval, normal_interval_with_options,
+    normal_log_interval, normal_log_interval_with_options,
 };
 
 use scioxide_special::{

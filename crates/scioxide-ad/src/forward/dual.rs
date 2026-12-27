@@ -103,7 +103,7 @@ impl<V: sealed::Value> sealed::Value for Dual<V> {
 
 impl<S: RealScalar, V: Real<S>> sealed::Map<S> for Dual<V> {
     #[inline]
-    fn map_all<F: FnMut(S) -> [S; 3]>(token: Token, x: Self, rule: &mut F) -> [Self; 3] {
+    fn map_all(token: Token, x: Self, rule: &mut impl sealed::Rule<S>) -> [Self; 3] {
         let [f0, f1, f2] = V::map_all(token, x.value, rule);
         let d = x.derivative;
         [

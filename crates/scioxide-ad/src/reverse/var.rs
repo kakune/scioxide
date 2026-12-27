@@ -243,10 +243,17 @@ impl<V: TapeValue> sealed::Value for Var<'_, V> {
 }
 
 impl<S: RealScalar, V: TapeValue<Scalar = S>> sealed::Map<S> for Var<'_, V> {
+    // A direct map needs only the value statement.
+    #[inline]
+    fn map_rule(token: Token, x: Self, rule: &mut impl sealed::Rule<S>) -> Self {
+        let [value, partial, _] = V::map_all(token, x.value, rule);
+        x.full(value, partial, Class::Nonlinear)
+    }
+
     /// Records every supplied derivative so `Dual<Var>`, `MultiDual<Var>` and
     /// `Jet<Var>` retain mixed derivatives through total order two.
     #[inline]
-    fn map_all<F: FnMut(S) -> [S; 3]>(token: Token, x: Self, rule: &mut F) -> [Self; 3] {
+    fn map_all(token: Token, x: Self, rule: &mut impl sealed::Rule<S>) -> [Self; 3] {
         let [f0, f1, f2] = V::map_all(token, x.value, rule);
         [
             x.full(f0, f1, Class::Nonlinear),
@@ -582,14 +589,6 @@ impl<S: RealScalar, V: TapeValue<Scalar = S>> Real<S> for Var<'_, V> {
     fn azmul(self, other: Self) -> Self {
         let (x, y) = (self.value, other.value);
         self.pair_full(other, x.azmul(y), y, x, Class::Bilinear)
-    }
-
-    // A direct scalar map needs only the value statement. `Map::map_all` also
-    // records derivative statements when a forward number wraps this variable.
-    #[inline]
-    fn map_scalar(self, mut rule: impl FnMut(S) -> [S; 3]) -> Self {
-        let [value, partial, _] = V::map_all(Token(()), self.value, &mut rule);
-        self.full(value, partial, Class::Nonlinear)
     }
 
     fn combine(arguments: &[Self], value: V, partials: &[V]) -> Result<Self, SciOxideError> {

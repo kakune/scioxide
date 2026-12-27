@@ -15,12 +15,36 @@ pub trait Value {
     type Elem: RealScalar;
 }
 
+/// Evaluates a unary rule once on the innermost scalar or lane pack.
+pub trait Rule<S: RealScalar> {
+    fn evaluate<const W: usize>(&mut self, x: [S; W]) -> [[S; W]; 3];
+
+    #[inline]
+    fn value<const W: usize>(&mut self, x: [S; W]) -> [S; W] {
+        self.evaluate(x)[0]
+    }
+}
+
+impl<S: RealScalar, F: FnMut(S) -> [S; 3]> Rule<S> for F {
+    #[inline]
+    fn evaluate<const W: usize>(&mut self, x: [S; W]) -> [[S; W]; 3] {
+        let rules = x.map(self);
+        core::array::from_fn(|order| crate::arrays::build(S::ZERO, |lane| rules[lane][order]))
+    }
+}
+
 /// Per-type hooks of [`Real::map_scalar`](crate::Real::map_scalar) and
 /// [`Real::gather`](crate::Real::gather).
 pub trait Map<S: RealScalar>: Sized {
+    /// Applies just the value rule at the outermost level.
+    #[inline]
+    fn map_rule(token: Token, x: Self, rule: &mut impl Rule<S>) -> Self {
+        let [value, _, _] = Self::map_all(token, x, rule);
+        value
+    }
     /// Returns `[f(x), f′(x), f″(x)]` evaluated in `Self` arithmetic from the scalar
     /// rule `[f, f′, f″]`; components above total order two are NaN.
-    fn map_all<F: FnMut(S) -> [S; 3]>(token: Token, x: Self, rule: &mut F) -> [Self; 3];
+    fn map_all(token: Token, x: Self, rule: &mut impl Rule<S>) -> [Self; 3];
 
     /// Builds the value whose lane `k` is lane `k` of `project(&table[index(k)])`.
     fn select_lanes<T, P: Fn(&T) -> Self, I: FnMut(usize) -> usize>(

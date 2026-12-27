@@ -85,6 +85,12 @@ fn operations<S: RealScalar, R: Real<S>>(x: R, y: R) -> Vec<R> {
         R::select(x.lt(y), x, y),
         [x, y, x * y].into_iter().sum(),
         [x, y].into_iter().product(),
+        x.erf(),
+        x.erfc(),
+        x.erfcinv(),
+        x.normal_cdf(),
+        x.normal_quantile(),
+        x.normal_pdf(),
     ]
 }
 
@@ -322,8 +328,8 @@ fn lanes_outside_the_kernels_equal_the_scalar_function() {
         let scalar = operations(x, y);
         let lanes = operations(Lanes::<f64, 4>::splat(x), Lanes::splat(y));
         // Indices of exp, exp_m1, ln, ln_1p, sin, cos, tanh, powf and their users
-        // (sin_cos, the composite pow-based operations) may differ in the last ulps.
-        let kernel = [3, 5, 6, 7, 10, 11, 18, 45, 58, 59];
+        // (sin_cos, normal_pdf) may differ in the last ulps.
+        let kernel = [3, 5, 6, 7, 10, 11, 18, 45, 58, 59, 80];
         for (operation, (s, l)) in scalar.iter().zip(&lanes).enumerate() {
             if kernel.contains(&operation) {
                 continue;
