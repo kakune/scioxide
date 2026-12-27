@@ -115,12 +115,13 @@ impl<S: RealScalar> Tape<Dual<S>> {
         self.restore(seeds, Taken::Seeds);
         outcome?;
         let value = self
-            .output_values
+            .recording
+            .values
             .first()
             .copied()
             .unwrap_or_else(|| Dual::new(S::ZERO, S::ZERO));
         self.clean_work();
-        if let Some(&slot) = self.output_slots.first()
+        if let Some(&slot) = self.recording.slots.first()
             && let Some(target) = self.work.get_mut(slot as usize)
         {
             *target = Dual::new(S::ONE, S::ZERO);

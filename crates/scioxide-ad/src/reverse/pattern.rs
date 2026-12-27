@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use scioxide_core::{SciOxideError, StructuralPattern};
 
 use super::TapeValue;
-use super::recorder::{Columns, Frozen};
+use super::recorder::{Columns, Recording};
 use super::word::Word;
 use crate::rules::Class;
 
@@ -181,18 +181,18 @@ fn arguments<V: TapeValue, C: Columns<V>>(
 /// (with its word index) before the domains it last reads are released. The
 /// slots in `keep` keep their domains to the end.
 fn domains<V: TapeValue>(
-    frozen: &Frozen<'_, V>,
-    inputs: usize,
+    recording: &Recording<V>,
     keep: &[u32],
     mut visit: impl FnMut(usize, &Domains) -> Result<(), SciOxideError>,
 ) -> Result<Domains, SciOxideError> {
-    let words = frozen.words.len();
+    let words = recording.counts.words;
+    let inputs = recording.inputs;
     let mut last = Vec::new();
     reserve(&mut last, words)?;
     last.resize(words, 0);
     let mut index = 1 + inputs;
     while index < words {
-        let word = Word(frozen.word(index));
+        let word = Word(recording.word(index));
         match word.arity() {
             0 => {}
             1 => last[word.slot0().min(words - 1)] = index,
@@ -204,7 +204,7 @@ fn domains<V: TapeValue>(
                 let count = word.count();
                 let copy = index + count + 1;
                 for k in 0..count {
-                    let slot = Word(frozen.word(index + 1 + k)).slot0();
+                    let slot = Word(recording.word(index + 1 + k)).slot0();
                     last[slot.min(words - 1)] = copy;
                 }
                 index = copy;
@@ -241,7 +241,7 @@ fn domains<V: TapeValue>(
     }
     let mut index = 1 + inputs;
     while index < words {
-        let word = Word(frozen.word(index));
+        let word = Word(recording.word(index));
         match word.arity() {
             0 => domains.push(EMPTY)?,
             1 => {
@@ -261,7 +261,7 @@ fn domains<V: TapeValue>(
                 let count = word.count();
                 let header = index;
                 let copy = header + count + 1;
-                let slots = (0..count).map(move |k| Word(frozen.word(header + 1 + k)).slot0());
+                let slots = (0..count).map(move |k| Word(recording.word(header + 1 + k)).slot0());
                 let id = domains.union(slots.clone())?;
                 for _ in 0..=count {
                     domains.push(EMPTY)?;
@@ -271,8 +271,8 @@ fn domains<V: TapeValue>(
                 if word.is_call() {
                     // Call outputs depend on every input of the call.
                     while index + 1 < words
-                        && Word(frozen.word(index + 1)).arity() == 0
-                        && Word(frozen.word(index + 1)).is_call_output()
+                        && Word(recording.word(index + 1)).arity() == 0
+                        && Word(recording.word(index + 1)).is_call_output()
                     {
                         domains.push(id)?;
                         index += 1;
@@ -316,12 +316,12 @@ fn csr<'a>(
 }
 
 /// The Jacobian pattern: outputs × inputs.
-pub(crate) fn jacobian<V: TapeValue>(
-    frozen: &Frozen<'_, V>,
-    inputs: usize,
-    outputs: &[u32],
+pub(super) fn jacobian<V: TapeValue>(
+    recording: &Recording<V>,
 ) -> Result<StructuralPattern, SciOxideError> {
-    let domains = domains(frozen, inputs, outputs, |_, _| Ok(()))?;
+    let inputs = recording.inputs;
+    let outputs = &recording.slots;
+    let domains = domains(recording, outputs, |_, _| Ok(()))?;
     csr(outputs.len(), inputs, |row| {
         domains.get(outputs[row] as usize)
     })
@@ -339,12 +339,12 @@ fn insert_all(set: &mut Vec<usize>, values: &[usize]) -> Result<(), SciOxideErro
 }
 
 /// The Hessian pattern of the output at `output`: inputs × inputs.
-pub(crate) fn hessian<V: TapeValue>(
-    frozen: &Frozen<'_, V>,
-    inputs: usize,
-    output: u32,
+pub(super) fn hessian<V: TapeValue>(
+    recording: &Recording<V>,
 ) -> Result<StructuralPattern, SciOxideError> {
-    let words = frozen.words.len();
+    let output = recording.slots[0];
+    let words = recording.counts.words;
+    let inputs = recording.inputs;
     // Statements the output depends on.
     let mut live = Vec::new();
     live.try_reserve_exact(words)
@@ -356,13 +356,13 @@ pub(crate) fn hessian<V: TapeValue>(
     let mut index = words;
     while index > 0 {
         index -= 1;
-        let word = Word(frozen.word(index));
+        let word = Word(recording.word(index));
         match word.arity() {
             0 => {
                 // A live call output makes its call live.
                 if word.is_call_output() && live[index] {
                     let mut copy = index;
-                    while copy > 0 && Word(frozen.word(copy)).arity() == 0 {
+                    while copy > 0 && Word(recording.word(copy)).arity() == 0 {
                         copy -= 1;
                     }
                     live[copy] = true;
@@ -373,7 +373,7 @@ pub(crate) fn hessian<V: TapeValue>(
                 let first = index.saturating_sub(count);
                 if live[index] {
                     for k in 0..count {
-                        let slot = Word(frozen.word(first + k)).slot0();
+                        let slot = Word(recording.word(first + k)).slot0();
                         if let Some(flag) = live.get_mut(slot) {
                             *flag = true;
                         }
@@ -383,7 +383,7 @@ pub(crate) fn hessian<V: TapeValue>(
             }
             _ => {
                 if live[index] {
-                    for slot in arguments(frozen, index) {
+                    for slot in arguments(recording, index) {
                         if let Some(flag) = live.get_mut(slot) {
                             *flag = true;
                         }
@@ -417,8 +417,8 @@ pub(crate) fn hessian<V: TapeValue>(
     };
     let mut slots = Vec::new();
     let mut union = Vec::new();
-    domains(frozen, inputs, &[], |index, domains| {
-        let word = Word(frozen.word(index));
+    domains(recording, &[], |index, domains| {
+        let word = Word(recording.word(index));
         match word.arity() {
             1 if live[index] && word.class() == Class::Nonlinear => {
                 square(&mut interactions, domains.get(word.slot0()))?;
@@ -443,7 +443,7 @@ pub(crate) fn hessian<V: TapeValue>(
                 if live.get(copy).copied().unwrap_or(false) {
                     slots.clear();
                     reserve(&mut slots, count)?;
-                    slots.extend((0..count).map(|k| Word(frozen.word(index + 1 + k)).slot0()));
+                    slots.extend((0..count).map(|k| Word(recording.word(index + 1 + k)).slot0()));
                     match (word.is_call(), word.class()) {
                         (false, Class::Linear) => {}
                         (false, Class::Bilinear) => {

@@ -5,6 +5,7 @@
 //! not stored, but the counters keep counting; the transform then grows the
 //! vectors to the counted requirement and records again.
 
+use alloc::vec::Vec;
 use core::cell::Cell;
 
 use super::call::Call;
@@ -36,15 +37,64 @@ pub(crate) trait Columns<V: TapeValue> {
     fn with_call<R>(&self, index: usize, f: impl FnOnce(Option<&Call<V>>) -> R) -> R;
 }
 
-/// The columns of a completed recording.
-pub(crate) struct Frozen<'a, V: TapeValue> {
-    pub(crate) words: &'a [u64],
-    pub(crate) full: &'a [V],
-    pub(crate) scalars: &'a [V::Scalar],
-    pub(crate) calls: &'a [Option<Call<V>>],
+/// A recording owns its columns. Only the prefixes in `counts` belong to
+/// the current function. Products share this value immutably.
+pub(super) struct Recording<V: TapeValue> {
+    pub(super) words: Vec<u64>,
+    pub(super) full: Vec<V>,
+    pub(super) scalars: Vec<V::Scalar>,
+    pub(super) calls: Vec<Option<Call<V>>>,
+    pub(super) scratch: Vec<V>,
+    pub(super) counts: Counts,
+    pub(super) inputs: usize,
+    pub(super) slots: Vec<u32>,
+    pub(super) values: Vec<V>,
 }
 
-impl<V: TapeValue> Columns<V> for Frozen<'_, V> {
+impl<V: TapeValue> Default for Recording<V> {
+    fn default() -> Self {
+        Self {
+            words: Vec::new(),
+            full: Vec::new(),
+            scalars: Vec::new(),
+            calls: Vec::new(),
+            scratch: Vec::new(),
+            counts: Counts::default(),
+            inputs: 0,
+            slots: Vec::new(),
+            values: Vec::new(),
+        }
+    }
+}
+
+impl<V: TapeValue> core::fmt::Debug for Recording<V> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Recording")
+            .field("counts", &self.counts)
+            .field("inputs", &self.inputs)
+            .field("outputs", &self.slots.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<V: TapeValue> Recording<V> {
+    /// Column lengths available for a new recording without growth.
+    pub(super) fn retained(&self) -> Counts {
+        Counts {
+            words: self.words.len(),
+            full: self.full.len(),
+            scalars: self.scalars.len(),
+            calls: self.calls.len(),
+            scratch: self.scratch.len(),
+        }
+    }
+
+    pub(super) fn calls(&self) -> impl Iterator<Item = &Call<V>> {
+        self.calls[..self.counts.calls].iter().flatten()
+    }
+}
+
+impl<V: TapeValue> Columns<V> for Recording<V> {
     #[inline(always)]
     fn word(&self, index: usize) -> u64 {
         self.words.get(index).copied().unwrap_or(word::INPUT)

@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use scioxide_core::{DomainReason, ExecutionContext, InvalidInputReason, SciOxideError};
 
-use super::recorder::{Counts, MIXED, Recorder, WORD_LIMIT};
+use super::recorder::{Counts, MIXED, Recorder, Recording, WORD_LIMIT};
 use super::tape::Tape;
 use super::word;
 use super::{TapeValue, Var, sweep};
@@ -153,11 +153,15 @@ impl<V: TapeValue> Tape<V> {
             // Dirty while the body seeds and sweeps, also if it panics.
             self.clean = false;
             let Self {
-                words,
-                full,
-                scalars,
-                calls,
-                scratch,
+                recording:
+                    Recording {
+                        words,
+                        full,
+                        scalars,
+                        calls,
+                        scratch,
+                        ..
+                    },
                 work,
                 call_work,
                 inputs,

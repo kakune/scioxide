@@ -51,19 +51,19 @@ impl<'a, V: TapeValue> Linearization<'a, V> {
     /// Returns the number of inputs `n`.
     #[must_use]
     pub fn inputs(&self) -> usize {
-        self.tape.point_len
+        self.tape.recording.inputs
     }
 
     /// Returns the number of outputs `m`.
     #[must_use]
     pub fn outputs(&self) -> usize {
-        self.tape.output_slots.len()
+        self.tape.recording.slots.len()
     }
 
     /// Returns the output values `f(x)`.
     #[must_use]
     pub fn values(&self) -> &[V] {
-        &self.tape.output_values
+        &self.tape.recording.values
     }
 
     /// Writes the reverse product `Jᵀ·cotangent` (one entry per input) to `out`.
@@ -139,11 +139,7 @@ impl<'a, V: TapeValue> Linearization<'a, V> {
     ///
     /// `AllocationFailure` if the pattern cannot be stored.
     pub fn jacobian_pattern(&self) -> Result<StructuralPattern, SciOxideError> {
-        pattern::jacobian(
-            &self.tape.frozen(),
-            self.tape.point_len,
-            &self.tape.output_slots,
-        )
+        pattern::jacobian(&self.tape.recording)
     }
 
     /// Returns the structural pattern of the Hessian of the single output
@@ -160,11 +156,7 @@ impl<'a, V: TapeValue> Linearization<'a, V> {
     /// *ACM Trans. Math. Softw.* 34(1), 2008.
     pub fn hessian_pattern(&self) -> Result<StructuralPattern, SciOxideError> {
         crate::support::check_len(self.outputs(), 1)?;
-        pattern::hessian(
-            &self.tape.frozen(),
-            self.tape.point_len,
-            self.tape.output_slots[0],
-        )
+        pattern::hessian(&self.tape.recording)
     }
 }
 
@@ -191,7 +183,7 @@ fn jacobian<V: TapeValue>(
             // A sweep shorter than 1,024 words never checks, so check per sweep.
             context.check()?;
             tape.clean_work();
-            let slot = tape.output_slots[row] as usize;
+            let slot = tape.recording.slots[row] as usize;
             if let Some(target) = tape.work.get_mut(slot) {
                 *target += V::one();
             }
@@ -207,7 +199,7 @@ fn jacobian<V: TapeValue>(
             tape.work[column + 1] = V::one();
             tape.sweep_tangent(context)?;
             for row in 0..m {
-                let slot = tape.output_slots[row] as usize;
+                let slot = tape.recording.slots[row] as usize;
                 stage[row * n + column] = tape.work.get(slot).copied().unwrap_or_else(V::zero);
             }
         }
@@ -271,7 +263,7 @@ impl<S: RealScalar> Linearization<'_, S> {
                 }
                 tape.sweep_tangent(context)?;
                 for row in 0..m {
-                    let slot = tape.output_slots[row] as usize;
+                    let slot = tape.recording.slots[row] as usize;
                     let derivative = tape.work.get(slot).copied().unwrap_or(S::ZERO);
                     let range = pattern.row_ptr()[row]..pattern.row_ptr()[row + 1];
                     for entry in range {
@@ -308,6 +300,6 @@ impl<S: RealScalar> Linearization<'_, S> {
     /// `CapabilityUnavailable` if the recording contains a checkpointed loop, whose
     /// pullback records its steps on a tape of its own.
     pub fn jacobian_operator(&self) -> Result<JacobianOperator<'_, S>, SciOxideError> {
-        JacobianOperator::new(self.tape)
+        JacobianOperator::new(&self.tape.recording)
     }
 }
