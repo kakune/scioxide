@@ -39,6 +39,46 @@ pub trait ExternalRule<V: TapeValue>: Send + Sync {
         input_adjoints: &mut [V],
     ) -> Result<(), SciOxideError>;
 
+    /// Adds one pullback per row to `input_adjoints` at the same inputs and outputs.
+    ///
+    /// The two adjoint slices contain `count` rows in row-major order, with
+    /// `outputs.len()` and `inputs.len()` entries per row respectively. A block
+    /// sweep passes only rows with a nonzero output adjoint, in their original
+    /// order. An override must have the same effect as applying
+    /// [`Self::pullback`] to those rows independently, including accumulation
+    /// into any existing input adjoints.
+    ///
+    /// # Errors
+    ///
+    /// The default implementation checks the two lengths (`SizeOverflow` or
+    /// `DimensionMismatch`) and returns the first rule error in row order.
+    /// Earlier rows may already have been updated in the supplied scratch.
+    fn pullback_block(
+        &self,
+        count: usize,
+        inputs: &[V],
+        outputs: &[V],
+        output_adjoints: &[V],
+        input_adjoints: &mut [V],
+    ) -> Result<(), SciOxideError> {
+        super::block::check_shape(
+            count,
+            inputs.len(),
+            outputs.len(),
+            output_adjoints.len(),
+            input_adjoints.len(),
+        )?;
+        let (n, m) = (inputs.len(), outputs.len());
+        (0..count).try_for_each(|row| {
+            self.pullback(
+                inputs,
+                outputs,
+                &output_adjoints[row * m..(row + 1) * m],
+                &mut input_adjoints[row * n..(row + 1) * n],
+            )
+        })
+    }
+
     /// Writes `J·input_tangents` to `output_tangents`.
     ///
     /// # Errors

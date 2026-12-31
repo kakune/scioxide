@@ -2,10 +2,13 @@
 
 use alloc::sync::Arc;
 
-use scioxide_core::SciOxideError;
+use scioxide_core::{ExecutionContext, SciOxideError};
 
 use super::TapeValue;
+use super::block::Budget;
 use super::external::ExternalRule;
+use super::loops::Replay;
+use super::sweep::SweepError;
 use crate::real::sealed::Token;
 use crate::structured::{Factor, subtract_product};
 
@@ -34,8 +37,11 @@ pub(crate) enum Rule<V: TapeValue> {
     },
 }
 
-fn scratch<V: Copy>(values: &[V]) -> Result<alloc::vec::Vec<V>, SciOxideError> {
-    scioxide_core::backend::try_copy_slice(values, scioxide_core::quantity!("solve_scratch"))
+/// Single products use the scalar rule. Even a one-row tail of a block
+/// product uses the block rule and the same caller-owned replay storage.
+pub(super) enum Pullback<'a, V: TapeValue> {
+    Single,
+    Block(&'a mut Replay<V>, Budget),
 }
 
 impl<V: TapeValue> Call<V> {
@@ -45,50 +51,80 @@ impl<V: TapeValue> Call<V> {
         self.inputs + self.outputs
     }
 
-    /// Adds `Jᵀ·output_adjoints` to `input_adjoints`.
-    pub(crate) fn pullback(
+    /// Adds a pullback for each active row. The output adjoints are scratch.
+    pub(super) fn pullback(
         &self,
-        inputs: &[V],
-        outputs: &[V],
-        output_adjoints: &[V],
+        values: &[V],
+        count: usize,
+        output_adjoints: &mut [V],
         input_adjoints: &mut [V],
-    ) -> Result<(), SciOxideError> {
+        mode: &mut Pullback<'_, V>,
+        context: ExecutionContext<'_>,
+    ) -> Result<(), SweepError> {
+        let (inputs, outputs) = values.split_at(self.inputs);
         match &self.rule {
-            Rule::External(rule) => rule.pullback(inputs, outputs, output_adjoints, input_adjoints),
+            Rule::External(rule) if matches!(mode, Pullback::Block(..)) => rule
+                .pullback_block(count, inputs, outputs, output_adjoints, input_adjoints)
+                .map_err(Into::into),
+            Rule::External(rule) => rule
+                .pullback(inputs, outputs, output_adjoints, input_adjoints)
+                .map_err(Into::into),
             Rule::Solve(factor) => {
-                // λ = A⁻ᵀ·x̄, b̄ += λ, Ā −= λ·xᵀ.
+                // Place all right-hand sides side by side. The input scratch
+                // contains at least as many values as the right-hand sides.
                 let n = factor.order();
-                let (a, _) = inputs.split_at(n * n);
-                let columns = outputs.len() / n.max(1);
-                let mut lambda = scratch(output_adjoints)?;
-                V::solve_factored(Token(()), factor, a, &mut lambda, true)?;
-                let (a_bar, b_bar) = input_adjoints.split_at_mut(n * n);
-                for (target, &l) in b_bar.iter_mut().zip(&lambda) {
-                    *target += l;
-                }
-                for i in 0..n {
-                    for k in 0..n {
-                        let mut sum = a_bar[i * n + k];
-                        for column in 0..columns {
-                            sum -= lambda[i * columns + column] * outputs[k * columns + column];
+                let columns = self.outputs / n;
+                let stride = count * columns;
+                if count > 1 {
+                    let packed = &mut input_adjoints[..output_adjoints.len()];
+                    for (k, row) in output_adjoints.chunks_exact(self.outputs).enumerate() {
+                        for (source, target) in row
+                            .chunks_exact(columns)
+                            .zip(packed.chunks_exact_mut(stride))
+                        {
+                            target[k * columns..(k + 1) * columns].copy_from_slice(source);
                         }
-                        a_bar[i * n + k] = sum;
+                    }
+                    output_adjoints.copy_from_slice(packed);
+                    packed.fill(V::zero());
+                }
+                // λ = A⁻ᵀ·x̄, b̄ += λ, Ā −= λ·xᵀ. Preserve the order of
+                // summation over the original columns for each product.
+                V::solve_factored(Token(()), factor, &inputs[..n * n], output_adjoints, true)
+                    .map_err(SweepError::internal)?;
+                for (row, adjoints) in input_adjoints.chunks_exact_mut(self.inputs).enumerate() {
+                    let (a_bar, b_bar) = adjoints.split_at_mut(n * n);
+                    for (i, rhs) in output_adjoints.chunks_exact(stride).enumerate() {
+                        let lambda = &rhs[row * columns..(row + 1) * columns];
+                        for (b, &l) in b_bar[i * columns..].iter_mut().zip(lambda) {
+                            *b += l;
+                        }
+                        for (a, x) in a_bar[i * n..].iter_mut().zip(outputs.chunks_exact(columns)) {
+                            *a = lambda.iter().zip(x).fold(*a, |sum, (&l, &v)| sum - l * v);
+                        }
                     }
                 }
                 Ok(())
             }
-            Rule::Loop {
-                body,
-                steps,
-                schedule,
-            } => super::loops::pullback(
-                body,
-                *steps,
-                schedule,
-                inputs,
-                output_adjoints,
-                input_adjoints,
-            ),
+            Rule::Loop { body, schedule, .. } => {
+                let mut temporary = Replay::new();
+                let (state, budget) = match mode {
+                    Pullback::Single => (&mut temporary, Budget::default()),
+                    Pullback::Block(state, budget) => (&mut **state, *budget),
+                };
+                state
+                    .pullback(
+                        body.as_ref(),
+                        count,
+                        schedule,
+                        inputs,
+                        output_adjoints,
+                        input_adjoints,
+                        budget,
+                        context,
+                    )
+                    .map_err(SweepError::internal)
+            }
         }
     }
 

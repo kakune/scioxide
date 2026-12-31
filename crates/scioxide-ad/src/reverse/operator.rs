@@ -7,9 +7,8 @@ use scioxide_core::{
     SciOxideError,
 };
 
-use super::recorder::{Columns, Counts};
-use super::tape::Tape;
-use super::{Var, sweep};
+use super::recorder::Recording;
+use super::{Tape, Var, sweep};
 use crate::Dual;
 
 fn non_finite(origin: NonFiniteOrigin) -> SciOxideError {
@@ -22,9 +21,8 @@ fn non_finite(origin: NonFiniteOrigin) -> SciOxideError {
 /// `apply_into` is a tangent sweep and `apply_adjoint_into` a reverse sweep over
 /// the shared recording. The buffers come from the caller's workspace
 /// (`apply_workspace_len` covers one value per statement word and the scratch of
-/// call statements), so applications allocate nothing, except that
-/// `apply_adjoint_into` through the call statement of
-/// [`solve_into`](crate::solve_into) allocates the scratch of its transposed solve.
+/// call statements). The transposed solve of [`solve_into`](crate::solve_into)
+/// uses this same scratch. Applications allocate no additional operator storage.
 /// Inputs and results must be finite (`NonFinite` otherwise), as the core operator
 /// protocol requires.
 ///
@@ -55,27 +53,24 @@ fn non_finite(origin: NonFiniteOrigin) -> SciOxideError {
 /// ```
 #[derive(Debug)]
 pub struct JacobianOperator<'a, S: RealScalar> {
-    tape: &'a Tape<S>,
+    recording: &'a Recording<S>,
 }
 
 impl<'a, S: RealScalar> JacobianOperator<'a, S> {
-    pub(crate) fn new(tape: &'a Tape<S>) -> Result<Self, SciOxideError> {
-        let frozen = tape.frozen();
-        if (0..frozen.calls.len())
-            .any(|index| frozen.with_call(index, |call| call.is_some_and(|c| c.needs_tape())))
-        {
+    pub(super) fn new(recording: &'a Recording<S>) -> Result<Self, SciOxideError> {
+        if recording.calls().any(super::call::Call::needs_tape) {
             return Err(SciOxideError::capability_unavailable(
                 Capability::Operation("operator over a checkpointed loop"),
             ));
         }
-        Ok(Self { tape })
+        Ok(Self { recording })
     }
 
     fn workspace_len(&self) -> Result<usize, SciOxideError> {
-        self.tape
+        self.recording
             .counts
             .words
-            .checked_add(2 * self.tape.counts.scratch)
+            .checked_add(2 * self.recording.counts.scratch)
             .ok_or_else(|| {
                 SciOxideError::size_overflow(scioxide_core::quantity!("operator_workspace"))
             })
@@ -86,17 +81,17 @@ impl<'a, S: RealScalar> JacobianOperator<'a, S> {
         workspace: &'w mut [S],
     ) -> Result<(&'w mut [S], &'w mut [S]), SciOxideError> {
         crate::support::check_len(workspace.len(), self.workspace_len()?)?;
-        Ok(workspace.split_at_mut(self.tape.counts.words))
+        Ok(workspace.split_at_mut(self.recording.counts.words))
     }
 }
 
 impl<S: RealScalar> LinearOperator<S> for JacobianOperator<'_, S> {
     fn rows(&self) -> usize {
-        self.tape.output_slots.len()
+        self.recording.slots.len()
     }
 
     fn cols(&self) -> usize {
-        self.tape.point_len
+        self.recording.inputs
     }
 
     fn apply_workspace_len(&self) -> Result<usize, SciOxideError> {
@@ -117,17 +112,16 @@ impl<S: RealScalar> LinearOperator<S> for JacobianOperator<'_, S> {
         }
         work[0] = S::ZERO;
         work[1..=input.len()].copy_from_slice(input);
-        let frozen = self.tape.frozen();
         sweep::tangent(
-            &frozen,
-            Counts::default(),
-            self.tape.counts.words,
+            self.recording,
+            self.recording.inputs + 1,
+            self.recording.counts.words,
             work,
             call_work,
             ExecutionContext::sequential(),
         )?;
         let value = |row: usize| {
-            work.get(self.tape.output_slots[row] as usize)
+            work.get(self.recording.slots[row] as usize)
                 .copied()
                 .unwrap_or(S::ZERO)
         };
@@ -159,16 +153,15 @@ impl<S: RealScalar> AdjointOperator<S> for JacobianOperator<'_, S> {
             return Err(non_finite(NonFiniteOrigin::Input));
         }
         work.fill(S::ZERO);
-        for (&slot, &seed) in self.tape.output_slots.iter().zip(input) {
+        for (&slot, &seed) in self.recording.slots.iter().zip(input) {
             if let Some(target) = work.get_mut(slot as usize) {
                 *target += seed;
             }
         }
-        let frozen = self.tape.frozen();
         sweep::reverse(
-            &frozen,
-            self.tape.counts,
-            0,
+            self.recording,
+            self.recording.counts,
+            self.recording.inputs + 1,
             work,
             call_work,
             ExecutionContext::sequential(),

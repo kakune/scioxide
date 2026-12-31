@@ -5,6 +5,7 @@ use scioxide_core::{
     StructuralPattern,
 };
 
+use super::block::{AdjointWorkspace, Seeds, check_shape};
 use super::operator::JacobianOperator;
 use super::tape::{Taken, Tape};
 use super::{TapeValue, pattern};
@@ -13,13 +14,13 @@ use crate::{JacobianMode, Mask, NonFinitePolicy, Real};
 /// The recording of a vector function `y = f(x)` at one point, for any number of
 /// derivative products there.
 ///
-/// It borrows its [`Tape`] mutably. `vjp_into` and `jvp_into` are one sweep over
-/// the recording, costing a small constant times the evaluation; `jacobian_into`
-/// runs one sweep per output or per input, and `sparse_jacobian_into` one per
-/// color. Products allocate nothing after their first use on the tape, except a
-/// reverse sweep through the call statement of [`solve_into`](crate::solve_into),
-/// whose transposed solve allocates its scratch. Outputs are unchanged when a
-/// product fails.
+/// It borrows its [`Tape`] mutably. A single reverse or tangent product costs
+/// one sweep. [`Self::vjp_block_into`] shares each reverse sweep across several
+/// products, as does [`Self::jacobian_into`] across output rows in reverse mode.
+/// [`Self::vjp_block_with`] lets concurrent callers use the same recording with
+/// separate workspaces. Repeated products reuse storage after it has grown
+/// sufficiently. Structured operations may allocate scratch. A failed product
+/// leaves the output unchanged.
 ///
 /// # Examples
 ///
@@ -51,19 +52,19 @@ impl<'a, V: TapeValue> Linearization<'a, V> {
     /// Returns the number of inputs `n`.
     #[must_use]
     pub fn inputs(&self) -> usize {
-        self.tape.point_len
+        self.tape.recording.inputs
     }
 
     /// Returns the number of outputs `m`.
     #[must_use]
     pub fn outputs(&self) -> usize {
-        self.tape.output_slots.len()
+        self.tape.recording.slots.len()
     }
 
     /// Returns the output values `f(x)`.
     #[must_use]
     pub fn values(&self) -> &[V] {
-        &self.tape.output_values
+        &self.tape.recording.values
     }
 
     /// Writes the reverse product `Jᵀ·cotangent` (one entry per input) to `out`.
@@ -80,6 +81,147 @@ impl<'a, V: TapeValue> Linearization<'a, V> {
         context: ExecutionContext<'_>,
     ) -> Result<(), SciOxideError> {
         self.tape.vjp_into(cotangent, out, context)
+    }
+
+    /// Writes the matrix product `C J` for `count` cotangents at the recorded point.
+    ///
+    /// For `n` inputs and `m` outputs, `cotangents` holds `C` in row-major order
+    /// (`count × m`), and `out` receives `count × n` entries in the same order.
+    /// Each row is the transpose of one [`Self::vjp_into`] result. An empty
+    /// block with empty buffers invokes no rules.
+    ///
+    /// Each sweep reads the recording once for up to `K` rows. The tape chooses
+    /// `K` from the row count, value size and available storage, falling back
+    /// to one row when necessary. See [`AdjointWorkspace::ROWS`] for the
+    /// maximum width and [`AdjointWorkspace`] for the storage cost.
+    /// The tape counts retained buffers in [`Tape::reserved_bytes`]. It can
+    /// release them and retry with smaller blocks if checkpoint replay needs
+    /// more storage than the remaining budget allows.
+    /// All rows are staged before publication, even for single-row sweeps.
+    ///
+    /// # Errors
+    ///
+    /// - `DimensionMismatch` for a wrong slice length, `SizeOverflow` for size arithmetic.
+    /// - `ResourceLimit` if required storage exceeds the tape limit, or
+    ///   `AllocationFailure` if the buffers cannot grow.
+    /// - `NonFinite` (origin `Output`) under [`NonFinitePolicy::Error`],
+    ///   `ExecutionStopped` on cancellation or deadline, or a rule error unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scioxide_ad::Tape;
+    /// use scioxide_core::ExecutionContext;
+    /// let cx = ExecutionContext::sequential();
+    /// let mut tape = Tape::<f64>::default();
+    /// let mut linear = tape.linearize(
+    ///     |x, y| {
+    ///         y.extend([x[0] * x[1], x[0] + x[1]]);
+    ///         Ok(())
+    ///     },
+    ///     &[2.0, 3.0],
+    ///     cx,
+    /// )?;
+    /// let mut out = [0.0; 4];
+    /// linear.vjp_block_into(2, &[1.0, 0.0, 2.0, -1.0], &mut out, cx)?;
+    /// assert_eq!(out, [3.0, 2.0, 5.0, 3.0]);
+    /// # Ok::<(), scioxide_core::SciOxideError>(())
+    /// ```
+    pub fn vjp_block_into(
+        &mut self,
+        count: usize,
+        cotangents: &[V],
+        out: &mut [V],
+        context: ExecutionContext<'_>,
+    ) -> Result<(), SciOxideError> {
+        check_shape(
+            count,
+            self.inputs(),
+            self.outputs(),
+            cotangents.len(),
+            out.len(),
+        )?;
+        self.reverse_rows(count, Seeds::Rows(cotangents), out, context)
+    }
+
+    /// Writes `C J` in the layout of [`Self::vjp_block_into`] using caller-owned storage.
+    ///
+    /// The recording stays read-only. Concurrent callers can share `&self` and
+    /// supply distinct workspaces, including for checkpointed loops. The tape's
+    /// byte limit does not apply to the [`AdjointWorkspace`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::vjp_block_into`], except for the tape's byte limit.
+    /// An error leaves `out` unchanged.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use scioxide_ad::{AdjointWorkspace, Tape};
+    /// use scioxide_core::ExecutionContext;
+    /// let cx = ExecutionContext::sequential();
+    /// let mut tape = Tape::<f64>::default();
+    /// let linear = tape.linearize(
+    ///     |x, y| {
+    ///         y.push(x[0] * x[0]);
+    ///         Ok(())
+    ///     },
+    ///     &[3.0],
+    ///     cx,
+    /// )?;
+    /// let (mut work, mut out) = (AdjointWorkspace::new(), [0.0; 2]);
+    /// linear.vjp_block_with(2, &[1.0, -2.0], &mut out, &mut work, cx)?;
+    /// assert_eq!(out, [6.0, -12.0]);
+    /// # Ok::<(), scioxide_core::SciOxideError>(())
+    /// ```
+    pub fn vjp_block_with(
+        &self,
+        count: usize,
+        cotangents: &[V],
+        out: &mut [V],
+        workspace: &mut AdjointWorkspace<V>,
+        context: ExecutionContext<'_>,
+    ) -> Result<(), SciOxideError> {
+        check_shape(
+            count,
+            self.inputs(),
+            self.outputs(),
+            cotangents.len(),
+            out.len(),
+        )?;
+        workspace.products(
+            &self.tape.recording,
+            count,
+            Seeds::Rows(cotangents),
+            context,
+            None,
+        )?;
+        self.publish(&workspace.stage, out, context)
+    }
+
+    fn reverse_rows(
+        &mut self,
+        count: usize,
+        seeds: Seeds<'_, V>,
+        out: &mut [V],
+        context: ExecutionContext<'_>,
+    ) -> Result<(), SciOxideError> {
+        self.tape.products(count, seeds, context)?;
+        self.publish(&self.tape.adjoints.stage, out, context)
+    }
+
+    fn publish(
+        &self,
+        stage: &[V],
+        out: &mut [V],
+        context: ExecutionContext<'_>,
+    ) -> Result<(), SciOxideError> {
+        let values = &stage[..out.len()];
+        self.tape.check_results(values)?;
+        context.check()?;
+        out.copy_from_slice(values);
+        Ok(())
     }
 
     /// Writes the tangent product `J·direction` (one entry per output) to `out`.
@@ -101,14 +243,15 @@ impl<'a, V: TapeValue> Linearization<'a, V> {
 
     /// Writes the dense Jacobian `J` (row-major, outputs × inputs) to `out`.
     ///
-    /// [`JacobianMode::Auto`] runs one reverse sweep per output when `m < n` and one
-    /// tangent sweep per input otherwise.
+    /// [`JacobianMode::Auto`] compares estimated sweep counts. Reverse sweeps
+    /// seed the selected outputs directly, without building an identity matrix.
+    /// The two directions can differ in the last bits because they accumulate
+    /// contributions in different orders.
     ///
     /// # Errors
     ///
     /// - `DimensionMismatch` if `out.len() != m·n`.
-    /// - `AllocationFailure` if the staging buffer cannot grow on first use.
-    /// - The errors of [`Linearization::vjp_into`] or [`Linearization::jvp_into`].
+    /// - The errors of [`Self::vjp_block_into`] or [`Self::jvp_into`].
     pub fn jacobian_into(
         &mut self,
         out: &mut [V],
@@ -120,9 +263,24 @@ impl<'a, V: TapeValue> Linearization<'a, V> {
             .checked_mul(n)
             .ok_or_else(|| SciOxideError::size_overflow(scioxide_core::quantity!("jacobian")))?;
         crate::support::check_len(out.len(), len)?;
+        let reverse = match self.tape.options.jacobian_mode() {
+            JacobianMode::Auto => {
+                let width = if self.tape.options.byte_limit().is_some() {
+                    1
+                } else {
+                    AdjointWorkspace::<V>::ROWS
+                };
+                m.div_ceil(width) < n
+            }
+            JacobianMode::Forward => false,
+            JacobianMode::Reverse => true,
+        };
+        if reverse {
+            return self.reverse_rows(m, Seeds::Identity, out, context);
+        }
         let tape = &mut *self.tape;
         let mut stage = tape.take_buffer(Taken::Stage);
-        let outcome = jacobian(tape, &mut stage, m, n, context);
+        let outcome = forward_jacobian(tape, &mut stage, m, n, context);
         if outcome.is_ok() {
             out.copy_from_slice(&stage[..len]);
         }
@@ -139,11 +297,7 @@ impl<'a, V: TapeValue> Linearization<'a, V> {
     ///
     /// `AllocationFailure` if the pattern cannot be stored.
     pub fn jacobian_pattern(&self) -> Result<StructuralPattern, SciOxideError> {
-        pattern::jacobian(
-            &self.tape.frozen(),
-            self.tape.point_len,
-            &self.tape.output_slots,
-        )
+        pattern::jacobian(&self.tape.recording)
     }
 
     /// Returns the structural pattern of the Hessian of the single output
@@ -160,15 +314,11 @@ impl<'a, V: TapeValue> Linearization<'a, V> {
     /// *ACM Trans. Math. Softw.* 34(1), 2008.
     pub fn hessian_pattern(&self) -> Result<StructuralPattern, SciOxideError> {
         crate::support::check_len(self.outputs(), 1)?;
-        pattern::hessian(
-            &self.tape.frozen(),
-            self.tape.point_len,
-            self.tape.output_slots[0],
-        )
+        pattern::hessian(&self.tape.recording)
     }
 }
 
-fn jacobian<V: TapeValue>(
+fn forward_jacobian<V: TapeValue>(
     tape: &mut Tape<V>,
     stage: &mut alloc::vec::Vec<V>,
     m: usize,
@@ -181,35 +331,19 @@ fn jacobian<V: TapeValue>(
         m * n,
         scioxide_core::quantity!("jacobian"),
     )?;
-    let reverse = match tape.options.jacobian_mode() {
-        JacobianMode::Auto => m < n,
-        JacobianMode::Forward => false,
-        JacobianMode::Reverse => true,
-    };
-    if reverse {
+    for column in 0..n {
+        context.check()?;
+        tape.adjoints.work[..=n].fill(V::zero());
+        tape.adjoints.work[column + 1] = V::one();
+        tape.sweep_tangent(context)?;
         for row in 0..m {
-            // A sweep shorter than 1,024 words never checks, so check per sweep.
-            context.check()?;
-            tape.clean_work();
-            let slot = tape.output_slots[row] as usize;
-            if let Some(target) = tape.work.get_mut(slot) {
-                *target += V::one();
-            }
-            tape.sweep_reverse(context)?;
-            stage[row * n..(row + 1) * n].copy_from_slice(&tape.work[1..=n]);
-            tape.clear_inputs(n);
-        }
-    } else {
-        for column in 0..n {
-            context.check()?;
-            tape.clean = false;
-            tape.work[..=n].fill(V::zero());
-            tape.work[column + 1] = V::one();
-            tape.sweep_tangent(context)?;
-            for row in 0..m {
-                let slot = tape.output_slots[row] as usize;
-                stage[row * n + column] = tape.work.get(slot).copied().unwrap_or_else(V::zero);
-            }
+            let slot = tape.recording.slots[row] as usize;
+            stage[row * n + column] = tape
+                .adjoints
+                .work
+                .get(slot)
+                .copied()
+                .unwrap_or_else(V::zero);
         }
     }
     tape.check_results(&stage[..m * n])
@@ -264,15 +398,14 @@ impl<S: RealScalar> Linearization<'_, S> {
             let colors = coloring.colors();
             for (color, members) in coloring.groups().enumerate() {
                 context.check()?;
-                tape.clean = false;
-                tape.work[..=n].fill(S::ZERO);
+                tape.adjoints.work[..=n].fill(S::ZERO);
                 for &column in members {
-                    tape.work[column + 1] = S::ONE;
+                    tape.adjoints.work[column + 1] = S::ONE;
                 }
                 tape.sweep_tangent(context)?;
                 for row in 0..m {
-                    let slot = tape.output_slots[row] as usize;
-                    let derivative = tape.work.get(slot).copied().unwrap_or(S::ZERO);
+                    let slot = tape.recording.slots[row] as usize;
+                    let derivative = tape.adjoints.work.get(slot).copied().unwrap_or(S::ZERO);
                     let range = pattern.row_ptr()[row]..pattern.row_ptr()[row + 1];
                     for entry in range {
                         if colors[pattern.col_indices()[entry]] == color {
@@ -300,14 +433,14 @@ impl<S: RealScalar> Linearization<'_, S> {
 
     /// Returns `J` as a matrix-free operator for iterative solvers: `apply_into` is a
     /// tangent sweep and `apply_adjoint_into` a reverse sweep in the caller's
-    /// workspace, so applications allocate nothing, except a reverse sweep through
-    /// the call statement of [`solve_into`](crate::solve_into).
+    /// workspace, including scratch for the transposed solve of
+    /// [`solve_into`](crate::solve_into).
     ///
     /// # Errors
     ///
     /// `CapabilityUnavailable` if the recording contains a checkpointed loop, whose
     /// pullback records its steps on a tape of its own.
     pub fn jacobian_operator(&self) -> Result<JacobianOperator<'_, S>, SciOxideError> {
-        JacobianOperator::new(self.tape)
+        JacobianOperator::new(&self.tape.recording)
     }
 }

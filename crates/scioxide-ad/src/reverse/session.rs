@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 
 use scioxide_core::{DomainReason, ExecutionContext, InvalidInputReason, SciOxideError};
 
-use super::recorder::{Counts, MIXED, Recorder, WORD_LIMIT};
+use super::recorder::{Counts, MIXED, Recorder, Recording, WORD_LIMIT};
 use super::tape::Tape;
 use super::word;
 use super::{TapeValue, Var, sweep};
@@ -147,19 +147,22 @@ impl<V: TapeValue> Tape<V> {
     {
         self.reserve_variables(variables)?;
         for attempt in 0..2 {
-            if !self.clean {
-                self.work.fill(V::zero());
-            }
-            // Dirty while the body seeds and sweeps, also if it panics.
-            self.clean = false;
+            // The session seeds while recording, up to the retained length.
+            self.adjoints.begin_reverse(self.adjoints.work.len());
             let Self {
-                words,
-                full,
-                scalars,
-                calls,
-                scratch,
-                work,
-                call_work,
+                recording:
+                    Recording {
+                        words,
+                        full,
+                        scalars,
+                        calls,
+                        scratch,
+                        ..
+                    },
+                adjoints:
+                    super::AdjointWorkspace {
+                        work, call_work, ..
+                    },
                 inputs,
                 outputs,
                 options,
@@ -197,9 +200,9 @@ impl<V: TapeValue> Tape<V> {
                 break;
             }
             // A completed attempt leaves every adjoint zero.
-            self.clean = outcome.is_ok();
             self.report.kinks = kinks;
             let value = outcome?;
+            self.adjoints.dirty = 0;
             if faults & WORD_LIMIT != 0 {
                 return Err(SciOxideError::resource_limit(
                     scioxide_core::quantity!("tape_words"),

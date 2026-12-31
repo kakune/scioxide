@@ -317,7 +317,9 @@ impl<S: RealScalar, V: Real<S>> sealed::Linear<S> for Dual<V> {
 /// per lane for the factors, and per column and derivative component `2n²` for the
 /// substitutions plus `2n²` for the right-hand side `ḃ − Ȧ·x` (a `Jet`
 /// coefficient `k` forms `k` such products); the tape's pullback forms
-/// `Ā −= λ·xᵀ`, another `2n²` per column. The call allocates its scratch
+/// `Ā −= λ·xᵀ`, another `2n²` per column. A block pullback solves for the
+/// active rows together, with their right-hand sides side by side.
+/// The call allocates its scratch
 /// fallibly: a scalar copy of the matrix and the pivots, and for derivative number
 /// types the base values and the derivative components of the solution.
 ///

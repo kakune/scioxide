@@ -125,11 +125,11 @@ fn the_word_limit_is_a_resource_limit() {
 #[test]
 fn cancellation_is_polled_inside_long_extended_statements() {
     use super::call::Call;
-    use super::recorder::{Columns, Counts, Frozen};
+    use super::recorder::{Columns, Recording};
     use core::cell::Cell;
     use scioxide_core::CancellationToken;
     struct CancelAfterReads<'a> {
-        columns: Frozen<'a, f64>,
+        columns: &'a Recording<f64>,
         token: CancellationToken,
         reads: Cell<usize>,
     }
@@ -161,19 +161,26 @@ fn cancellation_is_polled_inside_long_extended_statements() {
     .unwrap();
     for reverse in [false, true] {
         let columns = CancelAfterReads {
-            columns: tape.frozen(),
+            columns: &tape.recording,
             token: CancellationToken::new(),
             reads: Cell::new(0),
         };
         let context = ExecutionContext::sequential().with_cancellation(&columns.token);
-        let mut work = vec![1.0; tape.counts.words];
+        let mut work = vec![1.0; tape.recording.counts.words];
         let outcome = if reverse {
-            super::sweep::reverse(&columns, tape.counts, 0, &mut work, &mut [], context)
+            super::sweep::reverse(
+                &columns,
+                tape.recording.counts,
+                0,
+                &mut work,
+                &mut [],
+                context,
+            )
         } else {
             super::sweep::tangent(
                 &columns,
-                Counts::default(),
-                tape.counts.words,
+                tape.recording.inputs + 1,
+                tape.recording.counts.words,
                 &mut work,
                 &mut [],
                 context,

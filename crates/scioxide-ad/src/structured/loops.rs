@@ -32,8 +32,12 @@ pub trait LoopBody<S: RealScalar = f64> {
 /// the parameters to the final state; the tape keeps the `Arc`. Its pullback
 /// follows `schedule` ([`CheckpointSchedule::visit`]): restores, advances and saves
 /// replay steps on values between snapshots, and each reversed step is recorded on
-/// an inner tape and swept, so memory is the snapshots plus one step of tape. For
-/// an explicit schedule the pullback first advances from the initial state to the
+/// an inner tape and swept, so memory is the snapshots plus one step of tape.
+/// [`Linearization::vjp_block_into`](crate::Linearization::vjp_block_into) shares
+/// this replay and recording across all active rows of a block. The inner tape
+/// can run a step twice when it first needs more storage, like [`Tape`](crate::Tape).
+/// A block product may restart at a smaller width if replay exceeds the tape budget.
+/// For an explicit schedule the pullback first advances from the initial state to the
 /// last boundary and stores the state at each boundary, `boundaries.last()`
 /// advances beyond [`CheckpointSchedule::forward_steps`]. Its pushforward runs the
 /// loop on duals. A plain Rust loop is the store-all form.

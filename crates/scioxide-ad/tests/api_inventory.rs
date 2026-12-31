@@ -21,7 +21,7 @@ inventory! {
     ComplexElementary,
     // Types.
     SecondOrder, RealSum, Lanes, LaneMask, Dual, MultiDual, Jet, Var, Tape, TapeOptions, TapeRequirements, TapeReport,
-    Linearization, JacobianOperator, HessianOperator, JacobianMode, KinkPolicy, NonFinitePolicy,
+    Linearization, AdjointWorkspace, JacobianOperator, HessianOperator, JacobianMode, KinkPolicy, NonFinitePolicy,
     BatchPlan, BatchOptions, BatchOutputs, BatchWorkspace, BatchRequirements, BatchEstimate,
     BatchReduction, BatchMode, DerivativeMode, CheckpointSchedule, CheckpointAction, BatchDataFn,
     // Functions.
@@ -53,7 +53,7 @@ fn root_exports(source: &str) -> BTreeSet<&str> {
 fn inventory_lists_every_root_export_once() {
     let listed: BTreeSet<_> = INVENTORY.iter().copied().collect();
     assert_eq!(listed.len(), INVENTORY.len(), "duplicate inventory entry");
-    assert_eq!(listed.len(), 71);
+    assert_eq!(listed.len(), 72);
     let root = root_exports(include_str!("../src/lib.rs"));
     let unlisted: Vec<_> = root.difference(&listed).collect();
     let stale: Vec<_> = listed.difference(&root).collect();
@@ -84,6 +84,12 @@ const _: fn() = || {
     send_sync::<Tape<Lanes<f32, 8>>>();
     send_sync::<Tape<Dual<Lanes<f64, 4>>>>();
     sync::<Linearization<'static, f64>>();
+    sync::<Linearization<'static, Dual<Lanes<f64, 4>>>>();
+    send_sync::<AdjointWorkspace<Dual<Lanes<f64, 4>>>>();
+    default::<AdjointWorkspace<f32>>();
+    let _: fn() -> AdjointWorkspace<f64> = AdjointWorkspace::new;
+    let _: usize = AdjointWorkspace::<f64>::ROWS;
+    let _: fn(&AdjointWorkspace<f64>) -> usize = AdjointWorkspace::reserved_bytes;
     send_sync::<BatchPlan<8>>();
     clone::<BatchPlan<8>>();
     send_sync::<BatchWorkspace<f64, 8>>();

@@ -5,6 +5,11 @@ Breaking changes increment the minor version before 1.0; compatible additions an
 
 ## [Unreleased]
 
+- `scioxide-ad` adds `Linearization::vjp_block_into`, `vjp_block_with` and `AdjointWorkspace` for multiple vector–Jacobian products on a shared recording.
+  Reverse Jacobians use block sweeps, and external rules can specialize `ExternalRule::pullback_block`.
+  `AdjointWorkspace::ROWS` gives the maximum block width and `reserved_bytes()` reports retained workspace storage.
+- `scioxide-ad` now compares estimated sweep counts in `JacobianMode::Auto` on tapes without a byte limit.
+  A change of direction can affect rounding and which external rules run.
 - `scioxide-special` adds fixed-width SIMD kernels for `erf`, `erfc`, `erfcinv`, the normal CDF and its quantile.
   The scalar and SIMD normal quantiles both return positive zero at the median.
 - `scioxide-special` adds stable interval and log-interval probabilities, a deterministic bivariate normal CDF and a Gaussian copula CDF.

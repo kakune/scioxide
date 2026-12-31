@@ -1,5 +1,6 @@
 //! Reverse mode: variables recorded on a caller-owned tape.
 
+mod block;
 mod call;
 mod external;
 mod linearization;
@@ -20,6 +21,7 @@ mod var;
 mod variables;
 mod word;
 
+pub use block::AdjointWorkspace;
 pub use external::ExternalRule;
 pub use linearization::Linearization;
 pub use operator::{HessianOperator, JacobianOperator};
