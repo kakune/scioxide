@@ -111,6 +111,8 @@ impl<'t, V: TapeValue> Var<'t, V> {
     /// - The errors of [`ExternalRule::evaluate`], unchanged.
     /// - `AllocationFailure` if the evaluation scratch of a first recording or of
     ///   a call with passive inputs cannot be allocated.
+    /// - `ResourceLimit` or `SizeOverflow` if [`crate::Tape::linearize_once`]
+    ///   cannot provide evaluation scratch within its storage limits.
     ///
     /// # Examples
     ///

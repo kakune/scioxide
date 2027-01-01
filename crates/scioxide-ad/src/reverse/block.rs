@@ -89,6 +89,14 @@ impl Budget {
         Ok(Self { other, ..self })
     }
 
+    /// Removes storage already included in this budget.
+    pub(super) fn excluding(self, bytes: usize) -> Self {
+        Self {
+            other: self.other - bytes,
+            ..self
+        }
+    }
+
     pub(super) fn remaining(self) -> Option<usize> {
         self.limit.map(|limit| limit - self.other)
     }

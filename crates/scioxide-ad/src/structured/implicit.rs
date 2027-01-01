@@ -52,6 +52,8 @@ fn buffer<T: Clone>(len: usize, fill: T) -> Result<Vec<T>, SciOxideError> {
 /// - `Singular` if `F_y` is singular, at derivative levels only: a call on plain
 ///   numbers does not form `F_y`.
 /// - `SizeOverflow` if a derivative matrix size overflows `usize`.
+/// - `ResourceLimit` if a derivative solve on tape variables needs more
+///   evaluation scratch than [`crate::Tape::linearize_once`] permits.
 /// - `AllocationFailure` if the scratch cannot be allocated; the errors of the
 ///   residual.
 ///

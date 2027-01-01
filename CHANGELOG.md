@@ -5,6 +5,8 @@ Breaking changes increment the minor version before 1.0; compatible additions an
 
 ## [Unreleased]
 
+- `scioxide-ad` adds `Tape::linearize_once` for recording an `FnOnce` callback and returning its auxiliary result with the linearization.
+  The tape reuses `Buffers` for outputs and scratch and checks temporary storage against its byte limit.
 - `scioxide-ad` adds `Linearization::vjp_block_into`, `vjp_block_with` and `AdjointWorkspace` for multiple vector–Jacobian products on a shared recording.
   Reverse Jacobians use block sweeps, and external rules can specialize `ExternalRule::pullback_block`.
   `AdjointWorkspace::ROWS` gives the maximum block width and `reserved_bytes()` reports retained workspace storage.

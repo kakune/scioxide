@@ -21,7 +21,7 @@ inventory! {
     ComplexElementary,
     // Types.
     SecondOrder, RealSum, Lanes, LaneMask, Dual, MultiDual, Jet, Var, Tape, TapeOptions, TapeRequirements, TapeReport,
-    Linearization, AdjointWorkspace, JacobianOperator, HessianOperator, JacobianMode, KinkPolicy, NonFinitePolicy,
+    Linearization, Buffers, AdjointWorkspace, JacobianOperator, HessianOperator, JacobianMode, KinkPolicy, NonFinitePolicy,
     BatchPlan, BatchOptions, BatchOutputs, BatchWorkspace, BatchRequirements, BatchEstimate,
     BatchReduction, BatchMode, DerivativeMode, CheckpointSchedule, CheckpointAction, BatchDataFn,
     // Functions.
@@ -53,7 +53,7 @@ fn root_exports(source: &str) -> BTreeSet<&str> {
 fn inventory_lists_every_root_export_once() {
     let listed: BTreeSet<_> = INVENTORY.iter().copied().collect();
     assert_eq!(listed.len(), INVENTORY.len(), "duplicate inventory entry");
-    assert_eq!(listed.len(), 72);
+    assert_eq!(listed.len(), 73);
     let root = root_exports(include_str!("../src/lib.rs"));
     let unlisted: Vec<_> = root.difference(&listed).collect();
     let stale: Vec<_> = listed.difference(&root).collect();
@@ -76,10 +76,25 @@ fn root_exports_read_single_and_braced_statements() {
 // Thread safety and the capacity protocol of the reviewed public surface.
 #[allow(clippy::type_complexity)]
 const _: fn() = || {
-    use scioxide_core::{Capacity, SciOxideError};
+    use scioxide_core::{Capacity, ExecutionContext, SciOxideError};
     fn send_sync<T: Send + Sync>() {}
     fn sync<T: Sync>() {}
     fn clone<T: Clone>() {}
+    type V = Var<'static, f64>;
+    type B = Buffers<'static, f64>;
+    type Callback =
+        for<'t> fn(&[Var<'t, f64>], &mut Buffers<'t, f64>) -> Result<usize, SciOxideError>;
+    fn debug<T: core::fmt::Debug>() {}
+    debug::<B>();
+    let _: fn(&mut B, usize, usize) -> Result<(&mut [V], &mut [V]), SciOxideError> =
+        Buffers::resize;
+    let _: fn(&mut B, V) -> Result<(), SciOxideError> = Buffers::push_output;
+    let _: for<'a> fn(
+        &'a mut Tape<f64>,
+        Callback,
+        &[f64],
+        ExecutionContext<'_>,
+    ) -> Result<(usize, Linearization<'a, f64>), SciOxideError> = Tape::linearize_once;
     send_sync::<Tape<f64>>();
     send_sync::<Tape<Lanes<f32, 8>>>();
     send_sync::<Tape<Dual<Lanes<f64, 4>>>>();
@@ -125,7 +140,7 @@ const _: fn() = || {
         CheckpointSchedule::explicit;
 };
 
-// `Var` is neither `Send` nor `Sync`: either marker implementation would make
+// Neither `Var` nor `Buffers` is `Send` or `Sync`: either marker implementation would make
 // the probe below ambiguous.
 const _: fn() = || {
     struct Sent;
@@ -142,4 +157,6 @@ const _: fn() = || {
     impl<T: ?Sized + Sync> AmbiguousIfSync<Shared> for T {}
     let _ = <Var<'static, f64> as AmbiguousIfSend<_>>::marker;
     let _ = <Var<'static, f64> as AmbiguousIfSync<_>>::marker;
+    let _ = <Buffers<'static, f64> as AmbiguousIfSend<_>>::marker;
+    let _ = <Buffers<'static, f64> as AmbiguousIfSync<_>>::marker;
 };

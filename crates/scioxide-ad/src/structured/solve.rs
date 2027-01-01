@@ -328,6 +328,8 @@ impl<S: RealScalar, V: Real<S>> sealed::Linear<S> for Dual<V> {
 /// - `DimensionMismatch` if a slice has the wrong length.
 /// - `Singular` if a pivot of the base matrix is zero or not finite in some lane.
 /// - `SizeOverflow` if a matrix or lane workspace size overflows `usize`.
+/// - `ResourceLimit` if evaluation scratch exceeds the byte limit during
+///   [`crate::Tape::linearize_once`].
 /// - `AllocationFailure` if the scratch cannot be allocated.
 ///
 /// # Examples

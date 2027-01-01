@@ -48,7 +48,9 @@ pub trait LoopBody<S: RealScalar = f64> {
 /// # Errors
 ///
 /// - `DimensionMismatch` if `schedule.steps() != steps`.
-/// - `SizeOverflow` if the snapshot storage size overflows `usize`.
+/// - `SizeOverflow` if the snapshot or evaluation scratch size overflows.
+/// - `ResourceLimit` if evaluation scratch exceeds the byte limit during
+///   [`crate::Tape::linearize_once`].
 /// - `AllocationFailure` if the loop's scratch or retained schedule cannot be allocated.
 /// - The errors of `body`, unchanged.
 ///

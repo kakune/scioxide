@@ -1320,8 +1320,9 @@ fn least_squares_checks_shapes_before_allocating_and_rejects_nan_pivots() {
         matches!(error.view(), SciOxideErrorView::SizeOverflow { .. }),
         "{error}"
     );
-    let error =
-        least_squares_into::<f64, f64>(&[1.0], 1 << 31, 1 << 31, &[], 0, &mut empty).unwrap_err();
+    // Keep the element count representable even on 32-bit targets.
+    let side = 1 << (usize::BITS / 2 - 1);
+    let error = least_squares_into::<f64, f64>(&[1.0], side, side, &[], 0, &mut empty).unwrap_err();
     assert!(
         matches!(error.view(), SciOxideErrorView::DimensionMismatch { .. }),
         "{error}"

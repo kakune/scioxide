@@ -2,15 +2,16 @@
 //!
 //! Its columns are `&[Cell<_>]` views of the tape's vectors, so `Var` operators can
 //! append statements through a shared reference. A statement that does not fit is
-//! not stored, but the counters keep counting; the transform then grows the
-//! vectors to the counted requirement and records again.
+//! counted for a second pass, or stored in temporary chunks for `linearize_once`.
 
 use alloc::vec::Vec;
 use core::cell::Cell;
 
-use scioxide_core::SciOxideError;
+use scioxide_core::{SciOxideError, quantity};
 
 use super::call::{Call, Rule};
+use super::spill::Spill;
+use super::tape::reserve;
 use super::word::{self, Kind};
 use super::{TapeValue, Var};
 use crate::rules::Class;
@@ -49,6 +50,8 @@ pub(super) struct Recording<V: TapeValue> {
     pub(super) scratch: Vec<V>,
     pub(super) counts: Counts,
     pub(super) inputs: usize,
+    /// Published count, independent of output columns staged during a failed attempt.
+    pub(super) outputs: usize,
     pub(super) slots: Vec<u32>,
     pub(super) values: Vec<V>,
 }
@@ -63,6 +66,7 @@ impl<V: TapeValue> Default for Recording<V> {
             scratch: Vec::new(),
             counts: Counts::default(),
             inputs: 0,
+            outputs: 0,
             slots: Vec::new(),
             values: Vec::new(),
         }
@@ -74,12 +78,19 @@ impl<V: TapeValue> core::fmt::Debug for Recording<V> {
         f.debug_struct("Recording")
             .field("counts", &self.counts)
             .field("inputs", &self.inputs)
-            .field("outputs", &self.slots.len())
+            .field("outputs", &self.outputs)
             .finish_non_exhaustive()
     }
 }
 
 impl<V: TapeValue> Recording<V> {
+    /// Publish the shape only after staging the outputs and all column tails.
+    pub(super) fn commit(&mut self, inputs: usize, counts: Counts) {
+        self.inputs = inputs;
+        self.outputs = self.slots.len();
+        self.counts = counts;
+    }
+
     /// Column lengths available for a new recording without growth.
     pub(super) fn retained(&self) -> Counts {
         Counts {
@@ -128,6 +139,7 @@ pub(crate) struct Recorder<'r, V: TapeValue> {
     scalars: &'r [Cell<V::Scalar>],
     calls: &'r [Cell<Option<Call<V>>>],
     scratch: Cell<Option<&'r mut [V]>>,
+    pub(super) spill: Option<&'r Spill<'r, V>>,
     word_count: Cell<usize>,
     full_count: Cell<usize>,
     scalar_count: Cell<usize>,
@@ -154,6 +166,7 @@ impl<'r, V: TapeValue> Recorder<'r, V> {
             scalars: Cell::from_mut(scalars).as_slice_of_cells(),
             calls: Cell::from_mut(calls).as_slice_of_cells(),
             scratch: Cell::new(Some(scratch)),
+            spill: None,
             word_count: Cell::new(0),
             full_count: Cell::new(0),
             scalar_count: Cell::new(0),
@@ -173,6 +186,10 @@ impl<'r, V: TapeValue> Recorder<'r, V> {
         self.word_count.set(index + 1);
         if let Some(cell) = self.words.get(index) {
             cell.set(word);
+        } else if let Some(spill) = self.spill
+            && index < self.word_limit
+        {
+            spill.push(&spill.tails.words, word);
         }
         if index >= self.word_limit {
             self.fault(WORD_LIMIT);
@@ -187,6 +204,8 @@ impl<'r, V: TapeValue> Recorder<'r, V> {
         self.full_count.set(index + 1);
         if let Some(cell) = self.full.get(index) {
             cell.set(value);
+        } else if let Some(spill) = self.spill {
+            spill.push(&spill.tails.full, value);
         }
     }
 
@@ -196,6 +215,8 @@ impl<'r, V: TapeValue> Recorder<'r, V> {
         self.scalar_count.set(index + 1);
         if let Some(cell) = self.scalars.get(index) {
             cell.set(value);
+        } else if let Some(spill) = self.spill {
+            spill.push(&spill.tails.scalars, value);
         }
     }
 
@@ -221,6 +242,8 @@ impl<'r, V: TapeValue> Recorder<'r, V> {
         self.call_count.set(index + 1);
         if let Some(cell) = self.calls.get(index) {
             cell.set(Some(call));
+        } else if let Some(spill) = self.spill {
+            spill.push(&spill.tails.calls, Some(call));
         }
         self.extended(
             Some(index.min(u32::MAX as usize) as u32),
@@ -260,12 +283,47 @@ impl<'r, V: TapeValue> Recorder<'r, V> {
                 }
                 other => r.scratch.set(other),
             }
+            if let Some(spill) = r.spill {
+                return spill.with_scratch(len, f);
+            }
         }
         f(&mut scioxide_core::backend::try_filled(
             len,
             V::zero(),
             quantity,
         )?)
+    }
+
+    /// Save output slots and values while their recorder is still in scope.
+    pub(super) fn save_outputs(
+        &self,
+        results: &[Var<'r, V>],
+        capacity: usize,
+        slots: &mut Vec<u32>,
+        values: &mut Vec<V>,
+    ) -> Result<(), SciOxideError> {
+        let quantity = quantity!("tape_outputs");
+        if let Some(spill) = self.spill {
+            spill.reserve(slots, capacity, quantity)?;
+            spill.reserve(values, capacity, quantity)?;
+        } else {
+            reserve(slots, capacity, quantity)?;
+            reserve(values, capacity, quantity)?;
+        }
+        slots.clear();
+        values.clear();
+        for result in results {
+            let slot = match result.recorder() {
+                Some(r) if !core::ptr::eq(r, self) => {
+                    self.fault(MIXED);
+                    0
+                }
+                _ => result.slot(),
+            };
+            slots.push(slot);
+            values.push(result.value());
+        }
+        Ok(())
     }
 
     #[inline(always)]

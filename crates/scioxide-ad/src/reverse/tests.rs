@@ -28,8 +28,16 @@ fn operands_from_two_recorders_are_flagged() {
     );
     let first = Recorder::<f64>::new(&mut w1, &mut f1, &mut s1, &mut c1, &mut x1, 1 << 28);
     let second = Recorder::<f64>::new(&mut w2, &mut f2, &mut s2, &mut c2, &mut x2, 1 << 28);
+    second.push_word(super::word::INPUT);
     let a = first.input(1.0);
     let b = second.input(2.0);
+    let mut slots = Vec::new();
+    let mut values = Vec::new();
+    first
+        .save_outputs(&[b], 1, &mut slots, &mut values)
+        .unwrap();
+    assert_eq!(first.faults() & MIXED, MIXED);
+    assert_eq!(slots, [0]);
     for mixed in [a + b, a * b, a / b, a - b, a.hypot(b)] {
         assert!(mixed.value().is_nan());
         assert!(!mixed.is_active());
@@ -84,6 +92,17 @@ fn a_mixing_fault_fails_every_transform_with_invalid_input() {
         cx,
     );
     check(linearized.err().unwrap());
+    check(
+        tape.linearize_once(
+            |x, b| {
+                flag(&x[0]);
+                b.push_output(x[0].sin())
+            },
+            &[0.5],
+            cx,
+        )
+        .unwrap_err(),
+    );
     // The tape records the next function normally.
     tape.gradient_into(|x| Ok(x[0].sin()), &[0.5], &mut gradient, cx)
         .unwrap();
@@ -120,6 +139,36 @@ fn the_word_limit_is_a_resource_limit() {
         other => panic!("{other:?}"),
     }
     assert_eq!(gradient, [5.0; 12]);
+}
+
+#[test]
+fn single_recording_checks_the_word_limit_before_and_during_the_call() {
+    let mut tape = Tape::<f64>::new(TapeOptions::new().with_word_limit(3));
+    let mut calls = 0;
+    for (n, expected) in [(3, 0), (2, 1)] {
+        let error = tape
+            .linearize_once(
+                |x, b| {
+                    calls += 1;
+                    b.push_output(-x[0])
+                },
+                &[1.0; 3][..n],
+                ExecutionContext::sequential(),
+            )
+            .unwrap_err();
+        assert!(matches!(error.view(), SciOxideErrorView::ResourceLimit {
+            resource, required: 4, limit: 3
+        } if resource.as_str() == "tape_words"));
+        assert_eq!(calls, expected);
+    }
+    let (_, linear) = tape
+        .linearize_once(
+            |x, b| b.push_output(-x[0]),
+            &[1.0],
+            ExecutionContext::sequential(),
+        )
+        .unwrap();
+    assert_eq!(linear.values(), [-1.0]);
 }
 
 #[test]
@@ -195,5 +244,23 @@ fn cancellation_is_polled_inside_long_extended_statements() {
             "{} reads",
             columns.reads.get()
         );
+    }
+}
+
+#[test]
+fn capacity_requires_both_output_columns_after_partial_growth() {
+    use scioxide_core::Capacity;
+    let mut tape = Tape::<f64>::default();
+    let required = super::TapeRequirements::new(2, 0, 0, 0, 0, 6);
+    for slots in [true, false] {
+        tape.try_reserve(&required).unwrap();
+        if slots {
+            tape.recording.slots = Vec::new();
+        } else {
+            tape.recording.values = Vec::new();
+        }
+        assert_eq!(tape.check(&required).unwrap(), Capacity::NeedsGrowth);
+        tape.try_reserve(&required).unwrap();
+        assert_eq!(tape.check(&required).unwrap(), Capacity::Sufficient);
     }
 }
