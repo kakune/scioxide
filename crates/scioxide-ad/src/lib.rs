@@ -200,12 +200,19 @@
 //! block shares a transposed solve or checkpoint replay. For concurrent products
 //! use [`Linearization::vjp_block_with`] with a workspace per worker.
 //!
-//! A recording that does not fit is still counted; the transform grows the tape to
-//! the counted size and runs the function again, so a function runs at most twice
-//! per transform call and must be deterministic. Once the tape has room for the
-//! recording and requested products, transforms allocate nothing except in structured operations
-//! that allocate scratch ([`solve_into`], the factorizations, implicit solutions and
-//! checkpointed loops). Outputs are unchanged when a transform fails.
+//! For a deterministic function, [`Tape::linearize`] counts any statements that
+//! exceed capacity, grows the tape to the counted size and runs the function
+//! again. This is also the strategy of [`Tape::gradient_into`], [`Tape::hvp_into`]
+//! and reverse batches. Use [`Tape::linearize_once`] when a second invocation
+//! would consume different inputs or repeat expensive work. Its `FnOnce`
+//! callback writes outputs through [`Buffers`] and can return metadata alongside
+//! the recording. It trades the second evaluation for temporary storage and a
+//! linear copy of the excess statements, subject to [`TapeOptions::with_byte_limit`].
+//!
+//! Both strategies reuse the same columns and sweeps. Once the tape has room for
+//! the recording, callback buffers and products, only structured operations
+//! such as [`solve_into`], factorizations, implicit solutions and checkpointed
+//! loops may need additional storage. Failed transforms leave outputs unchanged.
 //! `Tape::default()` is `Tape::new(TapeOptions::new())`: the default policies and
 //! no byte limit; [`TapeOptions`] sets the others.
 //!
@@ -336,8 +343,8 @@ pub use probability::{bivariate_normal_cdf, normal_copula_cdf, normal_interval};
 pub use real::{BaseReal, Mask, Real};
 pub use reduce::{RealSum, max_of, min_of};
 pub use reverse::{
-    AdjointWorkspace, ExternalRule, HessianOperator, JacobianOperator, Linearization, Tape,
-    TapeOptions, TapeReport, TapeRequirements, TapeValue, Var, grad, hessian, hvp, jacobian,
+    AdjointWorkspace, Buffers, ExternalRule, HessianOperator, JacobianOperator, Linearization,
+    Tape, TapeOptions, TapeReport, TapeRequirements, TapeValue, Var, grad, hessian, hvp, jacobian,
     sparse_hessian, sparse_jacobian, value_and_grad, vjp,
 };
 pub use second_order::SecondOrder;

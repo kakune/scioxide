@@ -25,6 +25,9 @@ assert!((reverse.as_slice()[0] - expected).abs() < 1e-15);
 - Normal probabilities: `Real::erf`, `Real::erfc`, `Real::erfcinv`, `Real::normal_pdf`, `Real::normal_cdf`, `Real::normal_quantile`, `normal_interval`, `bivariate_normal_cdf`, `normal_copula_cdf`.
 - One call per derivative: `grad`, `value_and_grad`, `vjp`, `jacobian`, `hvp`, `hessian`, `sparse_jacobian`, `sparse_hessian`, `jvp`, `jet`.
 - Reuse a `Tape` and its `Linearization` for products, a `JacobianOperator` or a `HessianOperator` on a tape of duals.
+- Use `Tape::linearize` for deterministic functions that can run again if the tape grows.
+  Use `Tape::linearize_once` to consume a stream or return metadata with the recording.
+  Its `Buffers` retain output and scratch capacity, and temporary chunks count against the tape's byte limit until the recording is complete.
 - Compute several vector–Jacobian products together with `Linearization::vjp_block_into`.
   To share one recording across threads, call `vjp_block_with` and reuse one `AdjointWorkspace` per worker.
   Use `AdjointWorkspace::<V>::ROWS` to split large products into blocks and `reserved_bytes()` to measure each workspace.

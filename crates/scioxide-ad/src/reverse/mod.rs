@@ -5,12 +5,14 @@ mod call;
 mod external;
 mod linearization;
 mod loops;
+mod once;
 mod operator;
 mod pattern;
 mod recorder;
 mod second;
 mod session;
 mod solve;
+mod spill;
 mod sweep;
 mod tape;
 #[cfg(test)]
@@ -24,6 +26,7 @@ mod word;
 pub use block::AdjointWorkspace;
 pub use external::ExternalRule;
 pub use linearization::Linearization;
+pub use once::Buffers;
 pub use operator::{HessianOperator, JacobianOperator};
 pub use tape::{Tape, TapeOptions, TapeReport, TapeRequirements};
 pub use transforms::{

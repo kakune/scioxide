@@ -6,11 +6,11 @@ use alloc::vec::Vec;
 use scioxide_core::{ExecutionContext, RealScalar, SciOxideError};
 
 use super::block::{Budget, Seeds};
-use super::call::{Call, Rule};
+use super::call::Rule;
+use super::recorder::Recorder;
 use super::solve::common;
-use super::{Tape, TapeOptions, TapeValue, Var, word};
+use super::{Tape, TapeOptions, TapeValue, Var};
 use crate::real::sealed::{Loop, Token};
-use crate::rules::Class;
 use crate::{CheckpointAction, CheckpointSchedule, Dual, LoopBody, Real};
 
 /// A loop body with its number type erased, so a call statement can keep it.
@@ -285,54 +285,39 @@ impl<S: RealScalar, V: TapeValue<Scalar = S>> Loop<S> for Var<'_, V> {
         parameters: &[Self],
         schedule: &CheckpointSchedule,
     ) -> Result<(), SciOxideError> {
-        let (n, q) = (state.len(), parameters.len());
-        let mut values = buffer(n, V::zero())?;
-        for (target, variable) in values.iter_mut().zip(state.iter()) {
-            *target = variable.value();
-        }
-        let mut initial = buffer(n, V::zero())?;
-        initial.copy_from_slice(&values);
-        let mut parameter_values = buffer(q, V::zero())?;
-        for (target, parameter) in parameter_values.iter_mut().zip(parameters) {
-            *target = parameter.value();
-        }
-        for index in 0..steps {
-            body.step(index, &mut values, &parameter_values)?;
-        }
-        let Ok(recorder) = common(state.iter().chain(parameters).copied()) else {
+        let args = state.iter().chain(parameters);
+        let Ok(recorder) = common(args.copied()) else {
             state.fill(Var::constant(S::NAN));
             return Ok(());
         };
-        let Some(r) = recorder else {
-            for (target, &value) in state.iter_mut().zip(&values) {
-                *target = Var::lift(value);
-            }
-            return Ok(());
-        };
-        let saved = r.full_position();
-        initial
-            .iter()
-            .chain(&parameter_values)
-            .chain(&values)
-            .for_each(|&v| r.push_full(v));
-        let erased: Arc<dyn ErasedLoop<V>> = Arc::clone(body) as Arc<dyn ErasedLoop<V>>;
-        let index = r.push_call(Call {
-            rule: Rule::Loop {
-                body: erased,
-                steps,
-                schedule: schedule.try_clone()?,
+        let inputs = state.len() + parameters.len();
+        Recorder::with_scratch(
+            recorder,
+            inputs + state.len(),
+            scioxide_core::quantity!("loop_scratch"),
+            |scratch| {
+                let (values, final_state) = scratch.split_at_mut(inputs);
+                let args = state.iter().chain(parameters);
+                for (value, arg) in values.iter_mut().zip(args.clone()) {
+                    *value = arg.value();
+                }
+                let (initial, params) = values.split_at(state.len());
+                final_state.copy_from_slice(initial);
+                for index in 0..steps {
+                    body.step(index, final_state, params)?;
+                }
+                if let Some(r) = recorder {
+                    let rule = Rule::Loop {
+                        body: Arc::clone(body) as Arc<dyn ErasedLoop<V>>,
+                        steps,
+                        schedule: schedule.try_clone()?,
+                    };
+                    r.record_call(rule, inputs, args.map(|v| v.slot()), scratch);
+                }
+                Recorder::write_outputs(recorder, &scratch[inputs..], state);
+                Ok(())
             },
-            inputs: n + q,
-            outputs: n,
-            saved,
-        });
-        let arguments = state.iter().chain(parameters).map(|v| (v.slot(), None));
-        r.extended(Some(index), Class::Nonlinear, n + q, arguments);
-        for (target, &value) in state.iter_mut().zip(&values) {
-            let slot = r.push_word(word::CALL_OUTPUT);
-            *target = Var::active(value, slot, r);
-        }
-        Ok(())
+        )
     }
 }
 
