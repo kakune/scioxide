@@ -1,11 +1,12 @@
 ---
 title: "Tape lifecycle and reuse"
-description: "Examine Tape::default() and TapeOptions defaults, byte limits on retained storage, counting insufficient capacity, growing and rerecording deterministically, one-shot execution counts, preallocation with requirements, TapeRequirements, try_reserve, check and reserved_bytes, storage after growth for different recordings, allocation-free reuse, TapeReport, error classification and failed outputs, threads and Linearization borrowing."
+description: "Examine Tape::default() and TapeOptions defaults, single-invocation recording with Tape::linearize_once, byte limits, counting insufficient capacity, growing and rerecording deterministically, one-shot execution counts, preallocation with requirements, TapeRequirements, try_reserve, check and reserved_bytes, storage after growth for different recordings, allocation-free reuse, TapeReport, error classification and failed outputs, threads and Linearization borrowing."
 sidebar:
   order: 320
 references:
   ad-tape-options: "tape-settings"
   ad-tape-capacity: "insufficient-capacity-and-second-recordings"
+  ad-tape-once: "recording-a-stream-once"
   ad-tape-requirements: "checking-requirements-and-preallocating"
   ad-tape-report: "transform-reports"
   ad-tape-errors: "failure-classification-and-outputs"
@@ -29,7 +30,7 @@ See [Workspaces and reproducibility](../../../concepts/workspaces-and-reproducib
 | Nonfinite policy | `NonFinitePolicy::Propagate` | `with_non_finite_policy` | Whether to propagate nonfinite points and results or reject them with `NonFinite` |
 | Kink policy | `KinkPolicy::Midpoint` | `with_kink_policy` | Whether to use the midpoint of one-sided derivatives or return `DomainError` at kinks |
 | Jacobian direction | `JacobianMode::Auto` | `with_jacobian_mode` | Sweep direction for `jacobian_into` |
-| Byte limit | `None` (unlimited) | `with_byte_limit` | Limit on retained tape bytes `reserved_bytes()` |
+| Byte limit | `None` (unlimited) | `with_byte_limit` | Limit on tape storage, including temporary chunks in `linearize_once` |
 
 `with_byte_limit` takes `Option<usize>`; `None` removes the limit.
 Getters with the same names (`non_finite_policy()`, `kink_policy()`, `jacobian_mode()`, `byte_limit()`) return the values; `Tape::options()` returns tape settings.
@@ -39,7 +40,7 @@ Tape settings cannot change after creation; create another tape for different se
 ## Insufficient capacity and second recordings
 
 A tape stores words, partial-derivative arrays, per-word adjoints, call tables and workspace, and variable storage as ordinary vectors.
-Recording writes into existing capacity and does not grow tape storage during the recording.
+`Tape::linearize`, `gradient_into` and `hvp_into` write into the existing columns during recording.
 Statements exceeding capacity are not saved, but word and partial-derivative counts continue.
 Before recording, a transform grows input/output variable storage to the input count plus the previous recording's output count (1 for the first recording).
 When a recording exceeds capacity, the transform follows these steps.
@@ -49,7 +50,7 @@ When a recording exceeds capacity, the transform follows these steps.
 3. Execute the function again, recording into the expanded storage.
 
 Thus, a function executes up to twice per transform; `TapeReport::recorded_twice` indicates whether it recorded twice.
-A new tape without preallocation has no capacity, so its first transform always records twice.
+A successful first call to any of these methods on an empty tape records twice.
 One-shot `grad`, `value_and_grad`, `vjp`, `jacobian` and `hvp` create new tapes on every call, executing the function twice each time; `hessian` records each direction on the same tape and executes $n + 1$ times for $n$ inputs.
 The second execution is assumed to record the same statements as the first, so the function must be deterministic.
 If the second execution still exceeds expanded capacity, the transform returns `InvalidInput` (argument `function`, reason `Inconsistent`).
@@ -58,13 +59,13 @@ A smaller second recording is not detected; do not pass functions whose recordin
 
 Recording columns keep their capacity across transforms.
 Each column grows to the largest size it has needed, so a shorter recording can reuse the same allocation.
-The next cell compares a tape grown in several steps with one that records only the largest function.
+The [reuse example](oxref:ad-tape-reuse-requirements) compares a tape grown in several steps with one that records only the largest function.
 Reusing the same recording and product sizes avoids further growth of these buffers.
 Structured operations can require temporary storage, and `Var::external` allocates evaluation scratch on the first recording and for passive inputs.
 Block VJPs and dense Jacobians also need room for adjoints, call scratch and staged results.
 
 Tape size has two limits.
-The `with_byte_limit` limit applies to retained bytes returned by `reserved_bytes()`.
+`with_byte_limit` covers the retained bytes reported by `reserved_bytes()` and temporary storage for `linearize_once`.
 For $w$ words, recording `scratch()` of $s$ values, block width $K$, $r$ rows and $n$ inputs, reverse product storage takes $Kw + (K + 1)s + rn$ values of type `V`.
 The maximum width `AdjointWorkspace::<V>::ROWS` is 8 for `f64`, 4 for `Lanes<f64, 4>` and 2 for `Dual<Lanes<f64, 4>>`.
 `vjp_block_into` can reduce the width to one row, but all $rn$ result entries must fit at once.
@@ -73,10 +74,104 @@ The tape uses the largest loop input count to budget for step results, so even t
 If a step needs more space than remains, the product can restart with narrower blocks before publishing any rows.
 Before refusing growth, the tape can release cached adjoints, call scratch, staged results and replay storage while retaining its recording columns.
 If the required buffers still exceed the limit, the operation returns `ResourceLimit` for `tape_bytes`.
-A function can exceed the limit by pushing more outputs than the tape reserved, causing the output vector to grow.
+A `linearize` callback can exceed the limit by pushing more outputs than reserved into its vector.
+`linearize_once` checks every output reservation.
 Even without a byte limit, word count is limited to $2^{28} = 268{,}435{,}456$ words; exceeding this returns `ResourceLimit` for quantity `tape_words`.
 Byte-count overflow in `usize` returns `SizeOverflow`; allocation failure while growing storage returns `AllocationFailure`.
 In every case the tape remains valid and usable for the next transform.
+
+## Recording a stream once
+
+Use `Tape::linearize_once` when a second evaluation would read different data or repeat expensive work.
+It checks the execution context, point and initial reservations before invoking the `FnOnce` callback.
+If any check fails, the callback never runs.
+Once started, it runs exactly once and returns metadata alongside the `Linearization`.
+The callback's error takes precedence over a delayed storage error, and the tape converts its own errors with `E::from`.
+A failure returns neither result and the tape can be reused.
+The guarantee covers the outer callback only, so a [checkpointed loop](../checkpointing/) still needs a deterministic step.
+
+The tape lends two empty buffers to the callback.
+`Buffers::resize(m, s)` returns disjoint slices for $m$ outputs and $s$ working variables, preserving each prefix and filling new entries with passive zeros.
+Use `push_output` to append another output, for example when the final count depends on the stream.
+The tape retains both capacities, and only the outputs enter the linearization.
+The lifetime of `Var` prevents variables from escaping through the metadata or error.
+
+Once a column fills, the tape appends to temporary chunks and copies the excess into the column before exposing the recording.
+This takes time proportional to the excess, and `recorded_twice()` stays false even when the tape grows.
+The byte limit includes both buffers, temporary call scratch, spare chunk capacity and all chunks still live alongside the destination columns.
+The peak can therefore exceed the final `reserved_bytes()`.
+Preallocating the columns avoids this copy and its temporary storage.
+
+For observations $a_i$, record the sum of squared residuals and the sum of signed residuals $r_i=x-a_i$.
+Return the sample count $n$ and total $A=\sum_i a_i$ from the same iterator.
+A unit tangent gives both derivatives, which we can check against $2(nx-A)$ and $n$ without reading the observations again.
+
+```rust
+//| id: ad-once-stream
+//| ref: ad-once-stream
+//| title: "Record residuals from a single pass"
+//| run: reactive
+//| crates: [scioxide-ad, scioxide-core]
+//| tests:
+//|   - case: default
+//|     expect:
+//|       - {"artifact":"residuals","path":"/rows/0/1","equals":6}
+//|       - {"artifact":"residuals","path":"/rows/0/2","equals":4}
+//|       - {"artifact":"residuals","path":"/rows/0/3","equals":4}
+//|       - {"artifact":"residuals","path":"/rows/1/1","equals":2}
+//|       - {"artifact":"residuals","path":"/rows/1/2","equals":3}
+//|       - {"artifact":"residuals","path":"/rows/1/3","equals":3}
+use scioxide_ad::Tape;
+use scioxide_core::{ExecutionContext, SciOxideError};
+
+let cx = ExecutionContext::sequential();
+let mut tape = Tape::<f64>::default();
+let samples = vec![1.0, 2.0, 4.0].into_iter();
+let x = 3.0;
+let ((count, total), mut linear) = tape
+    .linearize_once(
+        |p, buffers| {
+            let (out, residuals) = buffers.resize(1, samples.len())?;
+            let mut total = 0.0;
+            for (r, sample) in residuals.iter_mut().zip(samples) {
+                *r = p[0] - sample;
+                total += sample;
+            }
+            out[0] = residuals.iter().map(|&r| r * r).sum();
+            let count = residuals.len();
+            let sum = residuals.iter().copied().sum();
+            buffers.push_output(sum)?;
+            Ok::<_, SciOxideError>((count, total))
+        },
+        &[x],
+        cx,
+    )
+    .map_err(|e| e.to_string())?;
+let mut slope = [0.0; 2];
+linear
+    .jvp_into(&[1.0], &mut slope, cx)
+    .map_err(|e| e.to_string())?;
+let y = linear.values();
+let n = count as f64;
+let rows = serde_json::json!([
+    ["Sum of squares", y[0], slope[0], 2.0 * (n * x - total)],
+    ["Sum", y[1], slope[1], n]
+]);
+let columns = serde_json::json!([
+    {"key": "0", "label": "Output"},
+    {"key": "1", "label": "Value", "type": "number"},
+    {"key": "2", "label": "JVP", "type": "number"},
+    {"key": "3", "label": "Closed form", "type": "number"}
+]);
+emit_table_with_columns!(
+    columns,
+    rows,
+    metadata = serde_json::json!({"id": "residuals", "title": "Residuals and derivatives"})
+);
+```
+
+At $x=3$ the residuals are $2,1,-1$, so the two outputs are $6$ and $2$.
+The derivatives are $4$ and $3$, and the working residuals occupy no output rows.
 
 ## Checking requirements and preallocating
 
@@ -101,11 +196,14 @@ After a completed recording, `check(&tape.requirements())` returns `Sufficient`.
 It returns `ResourceLimit` if even that smaller reservation would exceed the limit.
 `Tape::reserved_bytes()` returns the tape's current retained byte count.
 
+The working variables in `Buffers` are separate from the call workspace measured by `scratch()`.
+Their capacity contributes to `reserved_bytes()` and is reused on the same tape.
+
 Copy requirements from a tape after recording, or derive them by counting the recording rules.
 Growing the tape with `try_reserve` before an allocation-free loop makes the function execute once starting with the first transform.
-Requirements include call workspace `scratch()`; even for functions containing `Var::external` or `solve_into`, another tape preallocated from the recorded tape's `requirements()` executes the function once from its first transform.
+Preallocating from an earlier recording also reserves `scratch()` for `Var::external`, `solve_into` and `checkpointed_loop`.
 
-The cells on this page differentiate the same extended Rosenbrock function as [Reverse mode and tapes](../reverse-mode-and-replay/) using a tape:
+The next cells differentiate the same extended Rosenbrock function as [Reverse mode and tapes](../reverse-mode-and-replay/) using a tape:
 
 $$
 f(\mathbf{x}) = \sum_{i=1}^{n-1} \Bigl[100\,(x_{i+1} - x_i^2)^2 + (1 - x_i)^2\Bigr]
@@ -345,13 +443,19 @@ On 64-bit native platforms, the default figures are 4,036 B and 8,196 B.
 - `kinks()` counts active arguments at kinks in the last recording, once per operation and lane ([Handling kinks and nonfinite values](../nonsmooth-and-nonfinite-policies/)).
 - `recorded_twice()` reports whether the function recorded twice to grow the tape.
 
+Once `linearize_once` calls the function, `words()` and `kinks()` count what it observed even if recording fails, and `recorded_twice()` is false.
+A failure before the call preserves these three fields.
+In both cases, `requirements()` still describes the last completed recording.
+
 If `recorded_twice()` becomes true on a reused tape, that point's recording exceeded capacity and the tape allocated.
 Functions whose branches or iteration counts vary by point also have point-dependent recording sizes.
 To avoid allocation inside a loop, call `try_reserve` beforehand with the largest recording's requirements.
 
 ## Failure classification and outputs
 
-Recordings with `gradient_into` and `linearize` return the following errors.
+The following errors apply to `gradient_into`, `linearize` and `linearize_once`.
+With `linearize_once`, a callback error takes precedence over a deferred storage error and passes through unchanged.
+The tape converts its own errors with `E::from`.
 [Reverse mode and tapes](../reverse-mode-and-replay/) lists errors returned by `Linearization` products.
 
 | Classification `kind()` | Condition | Details available through `view()` |
@@ -361,7 +465,7 @@ Recordings with `gradient_into` and `linearize` return the following errors.
 | `NonFinite` | Under `NonFinitePolicy::Error`, a nonfinite point (before recording), or a nonfinite value or derivative (before writing) | Source `Input` or `Output` |
 | `DomainError` | Under `KinkPolicy::Error`, an active argument is at a kink | Argument `point`, reason `Undefined` |
 | `InvalidInput` | Second execution exceeds expanded capacity, or an operation mixes values from two recordings | Argument `function`, reason `Inconsistent` |
-| `ResourceLimit` | Resulting retained bytes exceed the byte limit, or word count exceeds $2^{28}$ | Quantity `tape_bytes` or `tape_words`, requirement (resulting retained bytes or words), limit |
+| `ResourceLimit` | Storage exceeds the byte limit (including both callback buffers, temporary call scratch and live chunks in `linearize_once`), or more than $2^{28}$ words are needed | Quantity `tape_bytes` or `tape_words`, required amount, limit |
 | `SizeOverflow`, `AllocationFailure` | Byte-count overflow or inability to grow storage | Quantity |
 | `ExecutionStopped` | Context stopped by cancellation or deadline | Stop reason |
 
@@ -717,7 +821,7 @@ Use separate tapes to record different points concurrently.
 `Var` is neither `Send` nor `Sync`; the recorded function executes on the thread calling the transform.
 The recorder is constructed on the transform's stack; there is no thread-local or global state outside the tape.
 
-The `Linearization<'a, V>` returned by `linearize` mutably borrows the tape.
+The `Linearization<'a, V>` returned by `linearize` or `linearize_once` mutably borrows the tape.
 While a linearization lives, no other transform can use that tape; release it (leave its scope) before recording another function.
 Products using tape storage take `&mut self` and run sequentially.
 [`vjp_block_with`](oxref:ad-block-vjp) takes `&self`, so each thread can supply its own `AdjointWorkspace` and share a recording that includes loops.
@@ -728,8 +832,9 @@ For parallel gradients of sums or means of many independent items, `BatchPlan` f
 
 ## Summary
 
-`Tape` fixes policies, Jacobian direction and byte limit with `TapeOptions`; settings remain fixed after creation (the byte limit bounds retained bytes `reserved_bytes()`).
-Insufficient-capacity recordings are counted, the tape grows and the function runs again; write deterministic functions and expect two executions in a new tape's first transform.
+Creating a `Tape` with `TapeOptions` fixes its policies, Jacobian direction and byte limit.
+The byte limit covers retained storage (`reserved_bytes()`) and temporary tape storage during `linearize_once`.
+Use `linearize` for deterministic functions that may run twice and `linearize_once` for callbacks that consume inputs or return metadata.
 Reuse tapes for differentiation at many points; before allocation-free regions or loops with growing recordings, call `try_reserve` with the largest recording's requirements (from `requirements()` or recording rules).
 If `TapeReport::recorded_twice()` becomes true inside a loop, the recording grew and allocation occurred.
 Failed transforms leave outputs unchanged and the tape usable; inspect the cause with `kind()` and `view()`, then retry on the same tape.
