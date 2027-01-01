@@ -1,14 +1,13 @@
 //! Rules the caller supplies with their own derivative products.
 
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 
 use scioxide_core::{Capability, SciOxideError};
 
-use super::call::{Call, Rule};
-use super::word;
+use super::call::Rule;
+use super::recorder::Recorder;
+use super::solve::common;
 use super::{TapeValue, Var};
-use crate::rules::Class;
 
 /// A vector function `y = f(x)` with its own pullback and pushforward, recorded as
 /// one call statement by [`Var::external`].
@@ -143,70 +142,30 @@ impl<'t, V: TapeValue> Var<'t, V> {
         inputs: &[Self],
         outputs: &mut [Self],
     ) -> Result<(), SciOxideError> {
-        let recorder = inputs.iter().find_map(|input| input.recorder());
-        let (n, m) = (inputs.len(), outputs.len());
-        let evaluate = |scratch: &mut [V]| -> Result<(), SciOxideError> {
-            let (values, results) = scratch.split_at_mut(n);
-            for (value, input) in values.iter_mut().zip(inputs) {
-                *value = input.value();
-            }
-            rule.evaluate(values, results)
-        };
-        let Some(recorder) = recorder else {
-            let mut scratch = owned_scratch(n + m)?;
-            evaluate(&mut scratch)?;
-            for (output, &value) in outputs.iter_mut().zip(&scratch[n..]) {
-                *output = Self::passive_value(value);
-            }
+        let Ok(recorder) = common(inputs.iter().copied()) else {
+            outputs.fill(Self::passive_value(V::constant(
+                <V::Scalar as scioxide_core::RealScalar>::NAN,
+            )));
             return Ok(());
         };
-        if inputs
-            .iter()
-            .filter_map(|input| input.recorder())
-            .any(|other| !core::ptr::eq(other, recorder))
-        {
-            recorder.fault(super::recorder::MIXED);
-            for output in outputs.iter_mut() {
-                *output =
-                    Self::passive_value(V::constant(<V::Scalar as scioxide_core::RealScalar>::NAN));
-            }
-            return Ok(());
-        }
-        let saved = recorder.full_position();
-        let publish = |scratch: &mut [V], outputs: &mut [Self]| -> Result<(), SciOxideError> {
-            evaluate(scratch)?;
-            scratch.iter().for_each(|&value| recorder.push_full(value));
-            for (output, &value) in outputs.iter_mut().zip(&scratch[n..]) {
-                *output = Self::passive_value(value);
-            }
-            Ok(())
-        };
-        recorder.with_scratch(n + m, |scratch| match scratch {
-            Some(scratch) => publish(scratch, outputs),
-            None => publish(&mut owned_scratch(n + m)?, outputs),
-        })?;
-        let index = recorder.push_call(Call {
-            rule: Rule::External(Arc::clone(rule)),
-            inputs: n,
-            outputs: m,
-            saved,
-        });
-        let arguments = inputs.iter().map(|input| (input.slot(), None));
-        recorder.extended(Some(index), Class::Nonlinear, n, arguments);
-        for output in outputs.iter_mut() {
-            let slot = recorder.push_word(word::CALL_OUTPUT);
-            *output = Self::active(output.value(), slot, recorder);
-        }
-        Ok(())
+        let n = inputs.len();
+        Recorder::with_scratch(
+            recorder,
+            n + outputs.len(),
+            scioxide_core::quantity!("external_rule_scratch"),
+            |scratch| {
+                let (values, results) = scratch.split_at_mut(n);
+                for (value, input) in values.iter_mut().zip(inputs) {
+                    *value = input.value();
+                }
+                rule.evaluate(values, results)?;
+                if let Some(r) = recorder {
+                    let slots = inputs.iter().map(|v| v.slot());
+                    r.record_call(Rule::External(Arc::clone(rule)), n, slots, scratch);
+                }
+                Recorder::write_outputs(recorder, &scratch[n..], outputs);
+                Ok(())
+            },
+        )
     }
-}
-
-/// Allocates evaluation scratch on a first recording or for passive inputs.
-fn owned_scratch<V: TapeValue>(len: usize) -> Result<Vec<V>, SciOxideError> {
-    let mut scratch = Vec::new();
-    scratch.try_reserve_exact(len).map_err(|_| {
-        SciOxideError::allocation_failure(scioxide_core::quantity!("external_rule_scratch"), len)
-    })?;
-    scratch.resize(len, V::zero());
-    Ok(scratch)
 }

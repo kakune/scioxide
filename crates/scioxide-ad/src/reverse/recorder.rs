@@ -8,7 +8,9 @@
 use alloc::vec::Vec;
 use core::cell::Cell;
 
-use super::call::Call;
+use scioxide_core::SciOxideError;
+
+use super::call::{Call, Rule};
 use super::word::{self, Kind};
 use super::{TapeValue, Var};
 use crate::rules::Class;
@@ -197,41 +199,73 @@ impl<'r, V: TapeValue> Recorder<'r, V> {
         }
     }
 
-    /// Appends a call table entry and returns its index.
-    pub(crate) fn push_call(&self, call: Call<V>) -> u32 {
+    /// Save the inputs and outputs together, followed by the argument slots.
+    pub(super) fn record_call(
+        &self,
+        rule: Rule<V>,
+        inputs: usize,
+        arguments: impl Iterator<Item = u32>,
+        values: &[V],
+    ) {
+        let call = Call {
+            rule,
+            inputs,
+            outputs: values.len() - inputs,
+            saved: self.full_count.get(),
+        };
+        values.iter().for_each(|&value| self.push_full(value));
         // Products stage the values and adjoints of every call in the call scratch.
-        let need = call.inputs + call.outputs;
-        self.scratch_need.set(self.scratch_need.get().max(need));
+        self.scratch_need
+            .set(self.scratch_need.get().max(values.len()));
         let index = self.call_count.get();
         self.call_count.set(index + 1);
         if let Some(cell) = self.calls.get(index) {
             cell.set(Some(call));
         }
-        index.min(u32::MAX as usize) as u32
+        self.extended(
+            Some(index.min(u32::MAX as usize) as u32),
+            Class::Nonlinear,
+            inputs,
+            arguments.map(|slot| (slot, None)),
+        );
     }
 
-    /// The full partial column position of the next push.
-    #[inline(always)]
-    pub(crate) fn full_position(&self) -> usize {
-        self.full_count.get()
+    /// Finish a call statement, or return passive results for passive inputs.
+    pub(super) fn write_outputs(
+        recorder: Option<&'r Self>,
+        values: &[V],
+        outputs: &mut [Var<'r, V>],
+    ) {
+        for (target, &value) in outputs.iter_mut().zip(values) {
+            *target = match recorder {
+                Some(r) => Var::active(value, r.push_word(word::CALL_OUTPUT), r),
+                None => Var::passive_value(value),
+            };
+        }
     }
 
-    /// Runs `f` with evaluation scratch of `len` values, or with `None` when the
-    /// tape's scratch is too short (the need is recorded for the next attempt).
-    pub(crate) fn with_scratch<R>(&self, len: usize, f: impl FnOnce(Option<&mut [V]>) -> R) -> R {
-        self.scratch_need.set(self.scratch_need.get().max(len));
-        let taken = self.scratch.take();
-        match taken {
-            Some(scratch) if scratch.len() >= len => {
-                let result = f(Some(&mut scratch[..len]));
-                self.scratch.set(Some(scratch));
-                result
-            }
-            other => {
-                self.scratch.set(other);
-                f(None)
+    /// Lend retained evaluation scratch, or obtain it for this attempt.
+    pub(super) fn with_scratch<R>(
+        recorder: Option<&Self>,
+        len: usize,
+        quantity: scioxide_core::Quantity,
+        f: impl FnOnce(&mut [V]) -> Result<R, SciOxideError>,
+    ) -> Result<R, SciOxideError> {
+        if let Some(r) = recorder {
+            match r.scratch.take() {
+                Some(scratch) if scratch.len() >= len => {
+                    let result = f(&mut scratch[..len]);
+                    r.scratch.set(Some(scratch));
+                    return result;
+                }
+                other => r.scratch.set(other),
             }
         }
+        f(&mut scioxide_core::backend::try_filled(
+            len,
+            V::zero(),
+            quantity,
+        )?)
     }
 
     #[inline(always)]

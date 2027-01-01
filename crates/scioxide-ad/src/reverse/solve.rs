@@ -1,12 +1,9 @@
 //! Structured statements recorded by tape variables: inner products and solves.
 
-use alloc::vec::Vec;
-
 use scioxide_core::{RealScalar, SciOxideError};
 
-use super::call::{Call, Rule};
+use super::call::Rule;
 use super::recorder::{MIXED, Recorder};
-use super::word;
 use super::{TapeValue, Var};
 use crate::real::sealed::{Linear, Token};
 use crate::rules::{Chain, Class, Product};
@@ -32,15 +29,6 @@ pub(crate) fn common<'t, V: TapeValue>(
         }
     }
     Ok(found)
-}
-
-fn values<V: TapeValue>(vars: &[Var<'_, V>]) -> Result<Vec<V>, SciOxideError> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(vars.len()).map_err(|_| {
-        SciOxideError::allocation_failure(scioxide_core::quantity!("solve_scratch"), vars.len())
-    })?;
-    out.extend(vars.iter().map(|v| v.value()));
-    Ok(out)
 }
 
 impl<S: RealScalar, V: TapeValue<Scalar = S>> Linear<S> for Var<'_, V> {
@@ -107,40 +95,31 @@ impl<S: RealScalar, V: TapeValue<Scalar = S>> Linear<S> for Var<'_, V> {
         out: &mut [Self],
         order: usize,
     ) -> Result<(), SciOxideError> {
-        let a = values(matrix)?;
-        let mut x = values(rhs)?;
-        let factor = Factor::new(&a, order)?;
-        V::solve_factored(token, &factor, &a, &mut x, false)?;
-        let recorder = common(matrix.iter().chain(rhs).copied());
-        let Ok(recorder) = recorder else {
+        let args = matrix.iter().chain(rhs);
+        let Ok(recorder) = common(args.clone().copied()) else {
             out.fill(Var::constant(S::NAN));
             return Ok(());
         };
-        let Some(r) = recorder else {
-            for (target, &value) in out.iter_mut().zip(&x) {
-                *target = Var::lift(value);
-            }
-            return Ok(());
-        };
-        let saved = r.full_position();
-        a.iter()
-            .copied()
-            .chain(rhs.iter().map(|v| v.value()))
-            .chain(x.iter().copied())
-            .for_each(|v| r.push_full(v));
         let inputs = matrix.len() + rhs.len();
-        let index = r.push_call(Call {
-            rule: Rule::Solve(factor),
-            inputs,
-            outputs: x.len(),
-            saved,
-        });
-        let arguments = matrix.iter().chain(rhs).map(|v| (v.slot(), None));
-        r.extended(Some(index), Class::Nonlinear, inputs, arguments);
-        for (target, &value) in out.iter_mut().zip(&x) {
-            let slot = r.push_word(word::CALL_OUTPUT);
-            *target = Var::active(value, slot, r);
-        }
-        Ok(())
+        Recorder::with_scratch(
+            recorder,
+            inputs + rhs.len(),
+            scioxide_core::quantity!("solve_scratch"),
+            |scratch| {
+                let (values, x) = scratch.split_at_mut(inputs);
+                for (value, arg) in values.iter_mut().zip(args.clone()) {
+                    *value = arg.value();
+                }
+                let (a, b) = values.split_at(matrix.len());
+                x.copy_from_slice(b);
+                let factor = Factor::new(a, order)?;
+                V::solve_factored(token, &factor, a, x, false)?;
+                if let Some(r) = recorder {
+                    r.record_call(Rule::Solve(factor), inputs, args.map(|v| v.slot()), scratch);
+                }
+                Recorder::write_outputs(recorder, &scratch[inputs..], out);
+                Ok(())
+            },
+        )
     }
 }
